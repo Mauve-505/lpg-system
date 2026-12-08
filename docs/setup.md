@@ -28,7 +28,7 @@ You should see `pdo_mysql`, `mbstring` and `openssl` in the module list.
 The built React app expects to live at the **root of the site** because its
 assets are referenced as `/assets/...` and the API as `/api/...`.
 
-### Option A â€” Apache VirtualHost (recommended)
+### Option A — Apache VirtualHost (recommended)
 
 Point a VirtualHost directly at this project folder. Example for Windows
 XAMPP (`C:\xampp\apache\conf\extra\httpd-vhosts.conf`):
@@ -52,14 +52,14 @@ XAMPP (`C:\xampp\apache\conf\extra\httpd-vhosts.conf`):
 Add `127.0.0.1 lpg.local` to `C:\Windows\System32\drivers\etc\hosts`, restart
 Apache, then open <http://lpg.local/>.
 
-### Option B â€” project at the document root
+### Option B — project at the document root
 
 If this project is the only site, you can make it XAMPP's `htdocs` content
 (for example by setting `DocumentRoot "C:/xampp/htdocs"` and putting the files
 there). Do not install it at `http://localhost/lpg-system/` without adjusting
 `base` in `FRONTEND/vite.config.js` and the API base in `FRONTEND/src/api.js`.
 
-### Option C â€” PHP built-in server (local preview only)
+### Option C — PHP built-in server (local preview only)
 
 ```powershell
 C:\xampp\php\php.exe -S 127.0.0.1:8080 -t . tests\router.php
@@ -95,13 +95,13 @@ Edit `api/config.php`:
 
 - `db.host`, `db.port`, `db.name`, `db.user`, `db.pass`
 - `timezone` (default `Asia/Manila`)
-- `session_secret` â€” generate a unique value:
+- `session_secret` — generate a unique value:
 
   ```powershell
   C:\xampp\php\php.exe -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
   ```
 
-- `bootstrap.admin_username` and `bootstrap.admin_password` â€” used only by the
+- `bootstrap.admin_username` and `bootstrap.admin_password` — used only by the
   seed script when no owner exists.
 
 Every setting can also come from an environment variable. See
@@ -117,13 +117,13 @@ Output includes the bootstrap username and temporary password. The account is
 forced to change that password at first login. This is deliberate: there is no
 default password that can survive a first login.
 
-Optional local defense/demo dataset (branch profile, branch prices, staff/branch_admin/delivery accounts, customer logins, opening stock, sample transactions):
+Optional local defense/demo dataset (two branch profiles with map pins, branch prices, staff/branch_admin/delivery accounts, customer logins with structured addresses, opening stock, sample transactions):
 
 ```powershell
 C:\xampp\php\php.exe database\seed.php --demo
 ```
 
-The script prints the target DB and demo credentials (local/demo only). It seeds sample transactions only when no stock movements exist. Change or delete demo accounts before any real deployment.
+The script prints the target DB and demo credentials (local/demo only). It is idempotent, and it seeds sample transactions only when no stock movements exist. The demo creates Main Branch (Zamboanga City) and Jolo Branch (Jolo) with placeholder pins and addresses from the service-area catalogue, so address dropdowns and nearest-branch selection can be demonstrated. Change or delete demo accounts and placeholder pins before any real deployment.
 
 ## 5. Build the frontend
 
@@ -194,7 +194,7 @@ C:\xampp\php\php.exe tests\run.php
 Expected tail:
 
 ```
-626 passed, 0 failed
+630 passed, 0 failed
 All API tests passed.
 ```
 
@@ -279,7 +279,7 @@ applying anything. If `mysqldump` is not on `PATH`, set `db.mysqldump_path` in
 | `npm install` / build fails on Vite | Use the pinned `@vitejs/plugin-react` 6.x with Vite 8.x. Do not downgrade only one of them. |
 | Session lost on every request | Check `session.save_path` / `LPG_SESSION_SAVE_PATH`; the configured directory (default `<system temp>/lpg_sessions`) must exist and be writable by PHP. A reverse proxy may also be stripping cookies. |
 | Times are eight hours off | Keep PHP `timezone` at `Asia/Manila`; the PDO connection sets MySQL to `+08:00`. |
-| CSV opens with odd characters in Excel | The export includes a UTF-8 BOM; use Data â†’ From Text if Excel still guesses the encoding. |
+| CSV opens with odd characters in Excel | The export includes a UTF-8 BOM; use Data → From Text if Excel still guesses the encoding. |
 | Tests cannot create `lpg_test` | Grant the test DB user `CREATE`/`DROP`; edit `tests/config.test.php`. |
 | A test server stays alive on Windows | The runner kills the process tree with `taskkill /F /T`; check for an older runner or stop the stray `php.exe`. |
 

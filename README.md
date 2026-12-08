@@ -24,19 +24,19 @@ No Node.js is required at runtime. Node is only needed to build the frontend.
 
 ## Roles
 
-- **Owner** â€” all branches, branch switcher, prices, staff, reports, transfers,
+- **Owner** — all branches, branch switcher, prices, staff, reports, transfers,
   audit trail, stock adjustments.
-- **Staff** â€” exactly one branch, assigned by the owner. The branch is always
+- **Staff** — exactly one branch, assigned by the owner. The branch is always
   read from the database; a client-supplied branch header is ignored. Staff
   verify submitted GCash/Maya payment references for their own branch.
-- **Customer** â€” public signup, order from any active branch, see order history,
+- **Customer** — public signup, order from any active branch, see order history,
   payment status and empties owed.
 
 ## Features
 
 ### Public website
 - Configurable brand, owner name and contact details (no hard-coded trademark).
-- Live â€œOur Branchesâ€ section fed by `GET /api/branches/public`.
+- Live “Our Branches” section fed by `GET /api/branches/public`.
 - Product, application, safety, sustainability and FAQ content.
 - Privacy Policy and Terms pages with an explicit lawyer-review warning.
 
@@ -44,8 +44,12 @@ No Node.js is required at runtime. Node is only needed to build the frontend.
 - Signup and login; forced password change for owner-created accounts.
 - Multi-item orders with branch, cylinder size, quantity, date, time slot,
   delivery address, valve type, notes and deposit.
+- Delivery address pre-filled from the saved account address; an optional
+  "Use my location" map pin is only saved after confirmation.
+- Branch selector shows the distance to each branch and defaults to the nearest
+  branch with a map pin; "Detect nearest branch" uses the current location.
 - Prepaid payment choice: cash on delivery (no reference needed; marked paid
-  when the rider delivers) or GCash/Maya with a 4â€“80 character reference number
+  when the rider delivers) or GCash/Maya with a 4–80 character reference number
   that staff must verify.
 - Pending-order editing (including resubmitting a rejected reference) and
   cancellation; per-branch quantity limits and cutoff.
@@ -62,7 +66,7 @@ No Node.js is required at runtime. Node is only needed to build the frontend.
   and sales.
 - Order approval, rider assignment and delivery (creates a sale); GCash/Maya
   orders cannot be approved or delivered until verified.
-- Inter-branch transfers: request â†’ approve â†’ ship â†’ receive, with idempotency.
+- Inter-branch transfers: request → approve → ship → receive, with idempotency.
 - Void/reversal instead of hard deletes for financial and stock records.
 - Per-branch price lists, cylinder deposits and branch GCash/Maya account
   details.
@@ -149,7 +153,7 @@ Migration `001_add_branches` assigns all existing rows to **Main Branch**
 it from each customer's earliest sale or order. Migration
 `005_prepaid_payments` removes the credit/reseller fields, adds payment-method
 and verification fields, and **refuses to run while any non-void legacy credit
-sale still has an outstanding amount** â€” settle those first. Migrations 006 and
+sale still has an outstanding amount** — settle those first. Migrations 006 and
 007 cover Phase 2 hardening and Phase 3 hygiene; see [CHANGELOG.md](CHANGELOG.md).
 See [docs/deployment.md](docs/deployment.md) for rollback steps.
 
@@ -162,7 +166,7 @@ C:\xampp\php\php.exe tests\run.php
 The runner drops and recreates the disposable `lpg_test` database from
 `database/schema.sql`, seeds one owner, starts its own PHP server, exercises the
 HTTP API and database invariants, then stops the server. Current result:
-**626 passed, 0 failed** (disposable `lpg_test` DB; last verified during defense hardening).
+**630 passed, 0 failed** (disposable `lpg_test` DB; last verified during defense hardening).
 
 Test credentials are created by the suite and are **not** production accounts:
 `admin / OwnerPass123!`, `staffmain / StaffFinal123!`,

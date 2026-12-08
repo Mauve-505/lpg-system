@@ -1,7 +1,9 @@
 -- ============================================================================
 --  LPG Distributor - fresh-install schema (MySQL 8 / MariaDB 10.4+, InnoDB)
---  For an existing installation use database/migrate.php instead. This file
---  creates the database if needed and is safe to import.
+--  For an existing installation use database/migrate.php instead. This file is
+--  for a fresh/empty database: the ALTER TABLE ... ADD CONSTRAINT statements
+--  make a second import into an existing database fail (duplicate constraint).
+--  The database name below is rewritten by tests/run.php for the test DB.
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS lpg_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

@@ -115,26 +115,81 @@ if ($ownerCount === 0) {
 }
 
 if ($demo) {
-    // Demo branch profile (safe local defaults; replace before real deployment).
-    $pdo->prepare(
-        "UPDATE branches
-            SET name=?, address=?, contact_phone=?, service_area_notes=?, operating_hours=?,
-                cutoff_time='17:00:00', max_order_qty=20, rush_fee=50.00, outside_zone_fee=30.00,
-                gcash_number=?, gcash_account_name=?, maya_number=?, maya_account_name=?, is_active=1
-          WHERE id=?"
-    )->execute([
-        'Main Branch',
-        'Demo Address, Sample City',
-        '09170000000',
-        'Demo service area: Sample City and nearby barangays.',
-        'Mon-Sat 8:00 AM - 5:00 PM',
-        '09170000000',
-        'LPG Demo',
-        '09170000000',
-        'LPG Demo',
-        $mainBranch,
-    ]);
-    echo "Updated demo branch profile for Main Branch.\n";
+    // Demo branch profiles use real service-area cities/barangays and map pins
+    // so the address dropdowns, distance labels and nearest-branch detection
+    // can be demonstrated. Replace these with the real branch list before
+    // deployment.
+    $demoBranches = [
+        'MAIN' => [
+            'name' => 'Main Branch',
+            'street' => '12 Demo Street',
+            'barangay' => 'Baliwasan',
+            'city' => 'Zamboanga City',
+            'province' => 'Zamboanga del Sur',
+            'region' => 'Zamboanga Peninsula',
+            'postal_code' => '7000',
+            'latitude' => 6.9157,
+            'longitude' => 122.0710,
+            'notes' => 'Demo service area: Zamboanga City and nearby barangays.',
+        ],
+        'JOLO' => [
+            'name' => 'Jolo Branch',
+            'street' => '5 Demo Street',
+            'barangay' => 'Walled City (Poblacion)',
+            'city' => 'Jolo',
+            'province' => 'Sulu',
+            'region' => 'Bangsamoro Autonomous Region in Muslim Mindanao',
+            'postal_code' => '7400',
+            'latitude' => 6.0522,
+            'longitude' => 121.0022,
+            'notes' => 'Demo service area: Jolo and nearby barangays.',
+        ],
+    ];
+    foreach ($demoBranches as $code => $b) {
+        $st = $pdo->prepare('SELECT id FROM branches WHERE code=? LIMIT 1');
+        $st->execute([$code]);
+        $branchId = $st->fetchColumn();
+        if ($branchId === false) {
+            $pdo->prepare("INSERT INTO branches (name, code, service_area_notes, is_active) VALUES (?,?,'Set the real service area in Branches.',1)")
+                ->execute([$b['name'], $code]);
+            $branchId = (int) $pdo->lastInsertId();
+            echo "Created demo branch: {$b['name']} ({$code})\n";
+        }
+        $address = implode(', ', [$b['street'], $b['barangay'], $b['city'], trim($b['province'] . ' ' . $b['postal_code'])]);
+        $pdo->prepare(
+            "UPDATE branches
+                SET name=?, street=?, barangay=?, city=?, province=?, region=?, postal_code=?,
+                    latitude=?, longitude=?, address=?, contact_phone=?, service_area_notes=?,
+                    service_area_cities=?, operating_hours=?, cutoff_time='17:00:00',
+                    max_order_qty=20, rush_fee=50.00, outside_zone_fee=30.00,
+                    gcash_number=?, gcash_account_name=?, maya_number=?, maya_account_name=?, is_active=1
+              WHERE id=?"
+        )->execute([
+            $b['name'], $b['street'], $b['barangay'], $b['city'], $b['province'], $b['region'], $b['postal_code'],
+            $b['latitude'], $b['longitude'], $address,
+            '09170000000', $b['notes'], $b['city'], 'Mon-Sat 8:00 AM - 5:00 PM',
+            '09170000000', 'LPG Demo', '09170000000', 'LPG Demo',
+            (int) $branchId,
+        ]);
+        $pdo->prepare('INSERT IGNORE INTO stock_locks (branch_id, size_id) SELECT ?, id FROM cylinder_sizes')
+            ->execute([(int) $branchId]);
+    }
+    echo "Updated demo branch profiles: " . implode(', ', array_column($demoBranches, 'name')) . ".\n";
+
+    // Older/manually created branches may not have a pin yet. Give them a
+    // placeholder pin near the demo city so distance labels still render; the
+    // owner can replace it with Use my location in Branches.
+    $pinIndex = 0;
+    foreach ($pdo->query('SELECT id, latitude, longitude FROM branches ORDER BY id')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if ($row['latitude'] === null || $row['longitude'] === null) {
+            $pdo->prepare('UPDATE branches SET latitude=?, longitude=? WHERE id=?')->execute([
+                round(6.9157 + ($pinIndex * 0.02), 7),
+                round(122.0710 + ($pinIndex * 0.02), 7),
+                (int) $row['id'],
+            ]);
+        }
+        $pinIndex++;
+    }
 
     // Per-branch prices (match default size prices for a clear demo baseline).
     if (table_exists($pdo, 'branch_prices') && table_exists($pdo, 'cylinder_sizes')) {
@@ -172,32 +227,66 @@ if ($demo) {
     $adminId = (int) ($pdo->query("SELECT id FROM users WHERE role='owner' ORDER BY id LIMIT 1")->fetchColumn() ?: 0);
     $staffId = (int) ($pdo->query("SELECT id FROM users WHERE username='staff1' LIMIT 1")->fetchColumn() ?: $adminId);
 
-    // Demo customers + logins.
+    // Demo customers + logins. Addresses use real catalogue cities/barangays
+    // and map pins so the order form's delivery pre-fill and nearest-branch
+    // default can be demonstrated.
     $samples = [
-        ['Rosa Dela Cruz', 'Rosa', '', 'Dela Cruz', null, '09170000001', 'Purok 1, Main Branch area', 'demo1', 'customer123'],
-        ['Jun Santos', 'Jun', '', 'Santos', null, '09170000002', 'Purok 2, Main Branch area', 'demo2', 'customer123'],
-        ['Ben Reyes', 'Ben', '', 'Reyes', null, '09170000003', 'Purok 3, Main Branch area', 'demo3', 'customer123'],
+        [
+            'name' => 'Rosa Dela Cruz', 'first' => 'Rosa', 'middle' => '', 'last' => 'Dela Cruz', 'suffix' => null,
+            'contact' => '09170000001', 'street' => 'Purok 1, Demo Street', 'barangay' => 'Baliwasan',
+            'city' => 'Zamboanga City', 'province' => 'Zamboanga del Sur', 'region' => 'Zamboanga Peninsula',
+            'postal' => '7000', 'lat' => 6.9151, 'lng' => 122.0702, 'user' => 'demo1', 'password' => 'customer123',
+        ],
+        [
+            'name' => 'Jun Santos', 'first' => 'Jun', 'middle' => '', 'last' => 'Santos', 'suffix' => null,
+            'contact' => '09170000002', 'street' => 'Purok 2, Demo Street', 'barangay' => 'Baliwasan',
+            'city' => 'Zamboanga City', 'province' => 'Zamboanga del Sur', 'region' => 'Zamboanga Peninsula',
+            'postal' => '7000', 'lat' => 6.9143, 'lng' => 122.0716, 'user' => 'demo2', 'password' => 'customer123',
+        ],
+        [
+            'name' => 'Ben Reyes', 'first' => 'Ben', 'middle' => '', 'last' => 'Reyes', 'suffix' => null,
+            'contact' => '09170000003', 'street' => 'Purok 3, Demo Street', 'barangay' => 'Baliwasan',
+            'city' => 'Zamboanga City', 'province' => 'Zamboanga del Sur', 'region' => 'Zamboanga Peninsula',
+            'postal' => '7000', 'lat' => 6.9136, 'lng' => 122.0695, 'user' => 'demo3', 'password' => 'customer123',
+        ],
     ];
-    foreach ($samples as [$name, $first, $middle, $last, $suffix, $contact, $address, $user, $demoPassword]) {
+    foreach ($samples as $s) {
+        $address = implode(', ', [$s['street'], $s['barangay'], $s['city'], trim($s['province'] . ' ' . $s['postal'])]);
         $st = $pdo->prepare('SELECT id FROM customers WHERE contact=? LIMIT 1');
-        $st->execute([$contact]);
+        $st->execute([$s['contact']]);
         $customerId = $st->fetchColumn();
         if ($customerId === false) {
-            $pdo->prepare('INSERT INTO customers (branch_id, name, first_name, middle_name, last_name, name_suffix, contact, address, city, province) VALUES (?,?,?,?,?,?,?,?,?,?)')
-                ->execute([$mainBranch, $name, $first, $middle, $last, $suffix, $contact, $address, 'Sample City', 'Sample Province']);
+            $pdo->prepare(
+                'INSERT INTO customers (branch_id, name, first_name, middle_name, last_name, name_suffix, contact,
+                    address, street, barangay, city, province, region, postal_code, latitude, longitude)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+            )->execute([
+                $mainBranch, $s['name'], $s['first'], $s['middle'], $s['last'], $s['suffix'], $s['contact'],
+                $address, $s['street'], $s['barangay'], $s['city'], $s['province'], $s['region'], $s['postal'],
+                $s['lat'], $s['lng'],
+            ]);
             $customerId = (int) $pdo->lastInsertId();
-            echo "Added demo customer: {$name}\n";
+            echo "Added demo customer: {$s['name']}\n";
         } else {
             $customerId = (int) $customerId;
+            // Keep the demo address and pin aligned on re-runs so the order-form
+            // pre-fill demo keeps working after an older seed created "Sample City".
+            $pdo->prepare(
+                'UPDATE customers SET address=?, street=?, barangay=?, city=?, province=?, region=?, postal_code=?,
+                    latitude=?, longitude=? WHERE id=?'
+            )->execute([
+                $address, $s['street'], $s['barangay'], $s['city'], $s['province'], $s['region'], $s['postal'],
+                $s['lat'], $s['lng'], $customerId,
+            ]);
         }
 
         $st = $pdo->prepare('SELECT id FROM users WHERE username=?');
-        $st->execute([$user]);
+        $st->execute([$s['user']]);
         if ($st->fetchColumn() === false) {
             $pdo->prepare("INSERT INTO users (name, first_name, middle_name, last_name, name_suffix, username, password_hash, role, customer_id, phone, must_change_password, is_active)
                            VALUES (?,?,?,?,?,?,?, 'customer', ?, ?, 0, 1)")
-                ->execute([$name, $first, $middle, $last, $suffix, $user, password_hash($demoPassword, PASSWORD_DEFAULT), $customerId, $contact]);
-            echo "Added demo login: {$user} / {$demoPassword}\n";
+                ->execute([$s['name'], $s['first'], $s['middle'], $s['last'], $s['suffix'], $s['user'], password_hash($s['password'], PASSWORD_DEFAULT), $customerId, $s['contact']]);
+            echo "Added demo login: {$s['user']} / {$s['password']}\n";
         }
     }
 
@@ -223,8 +312,10 @@ if ($demo) {
                 $qty = 1;
                 $unit = (float) $size1['selling_price'];
                 $total = $qty * $unit;
-                $pdo->prepare("INSERT INTO sales (branch_id, sale_no, sale_date, customer_id, payment_method, payment_status, payment_verified_by, payment_verified_at, subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee, total_amount, is_void, created_by) VALUES (?,?,?,?, 'cash','paid',?,?,?,0,0,0,0,0,?,0,?)")
-                    ->execute([$mainBranch, 'SALE-DEMO-0001', $today, $customerId, $staffId ?: null, $today . ' 09:00:00', $total, $total, $staffId ?: $adminId ?: null]);
+                // `sales` has no payment_status columns; COD settlement is tracked
+                // on the order. This standalone demo sale is already paid cash.
+                $pdo->prepare("INSERT INTO sales (branch_id, sale_no, sale_date, customer_id, payment_method, subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee, total_amount, is_void, created_by) VALUES (?,?,?,?, 'cash',?,0,0,0,0,0,?,0,?)")
+                    ->execute([$mainBranch, 'SALE-DEMO-0001', $today, $customerId, $total, $total, $staffId ?: $adminId ?: null]);
                 $saleId = (int) $pdo->lastInsertId();
                 $pdo->prepare('INSERT INTO sale_items (sale_id, size_id, qty, unit_price, empties_received, deposit_amount, line_total) VALUES (?,?,?,?,1,0,?)')
                     ->execute([$saleId, (int) $size1['id'], $qty, $unit, $total]);
@@ -238,13 +329,15 @@ if ($demo) {
                 $qty = 1;
                 $unit = (float) $size1['selling_price'];
                 $total = $qty * $unit;
-                $pdo->prepare("INSERT INTO orders (branch_id, order_no, customer_id, status, payment_method, payment_status, payment_reference, requested_date, subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee, total_amount) VALUES (?,?,?, 'pending','gcash','unpaid',?,?,?,?,0,0,0,0,?)")
-                    ->execute([$mainBranch, 'ORD-DEMO-0001', $customerId, 'DEMO-GCASH-REF-001', $today, $total, 0.0, $total]);
+                // GCash orders start in pending_verification so the demo can show
+                // staff verifying the reference before approval.
+                $pdo->prepare("INSERT INTO orders (branch_id, order_no, customer_id, status, payment_method, payment_status, payment_reference, order_date, requested_date, subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee, total_amount, created_by) VALUES (?,?,?, 'pending','gcash','pending_verification',?,?,?,?,?,0,0,0,0,?,?)")
+                    ->execute([$mainBranch, 'ORD-DEMO-0001', $customerId, 'DEMO-GCASH-REF-001', $today, $today, $total, 0.0, $total, $adminId ?: null]);
                 $orderId = (int) $pdo->lastInsertId();
                 $pdo->prepare('INSERT INTO order_items (order_id, size_id, qty, unit_price, deposit_amount, line_total) VALUES (?,?,?,?,0,?)')
                     ->execute([$orderId, (int) $size1['id'], $qty, $unit, $total]);
                 if (table_exists($pdo, 'payment_references')) {
-                    $pdo->prepare('INSERT IGNORE INTO payment_references (method, reference_no, order_id, sale_id) VALUES (''gcash'',''DEMO-GCASH-REF-001'',?,NULL)')->execute([$orderId]);
+                    $pdo->prepare("INSERT IGNORE INTO payment_references (method, reference_no, order_id, sale_id) VALUES ('gcash','DEMO-GCASH-REF-001',?,NULL)")->execute([$orderId]);
                 }
                 echo "Seeded demo order: ORD-DEMO-0001 (pending GCash)\n";
             }

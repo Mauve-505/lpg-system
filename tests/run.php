@@ -1442,6 +1442,8 @@ try {
         'street' => '17 Sunrise Road',
         'barangay' => 'Tulay',
         'city' => 'Jolo',
+        'latitude' => 6.0522,
+        'longitude' => 121.0022,
         'contact_phone' => '09172222222',
         'gcash_number' => '09170000001',
         'gcash_account_name' => 'South Gas GCash',
@@ -1466,6 +1468,7 @@ try {
     check(($r['json']['maya_number'] ?? '') === '09170000002', 'branch create saves the Maya number');
     check(($r['json']['maya_account_name'] ?? '') === 'South Gas Maya', 'branch create saves the Maya account name');
     check(($r['json']['service_area_cities'] ?? '') === 'Jolo,Zamboanga City', 'branch create accepts service_area_cities as an array');
+    check(abs((float) ($r['json']['latitude'] ?? 0) - 6.0522) < 0.0001, 'branch create saves the map pin');
 
     $r = $owner->request('PUT', '/api/branches/' . $southId, [
         'name' => 'South Branch',
@@ -1494,6 +1497,9 @@ try {
     check(($southPublic['maya_number'] ?? '') === '09170000003', 'public branch exposes the Maya number');
     check(($southPublic['maya_account_name'] ?? '') === 'South Gas Maya', 'public branch exposes the Maya account name');
     check(($southPublic['service_area_cities'] ?? '') === 'Jolo, Zamboanga City', 'public branch exposes the service-area cities');
+    check(($southPublic['city'] ?? '') === 'Jolo', 'public branch exposes the structured city');
+    check(abs((float) ($southPublic['latitude'] ?? 0) - 6.0522) < 0.0001, 'public branch exposes the map pin latitude');
+    check(abs((float) ($southPublic['longitude'] ?? 0) - 121.0022) < 0.0001, 'public branch exposes the map pin longitude');
 
     $r = $owner->request('POST', '/api/branches', [
         'name' => 'Bad Barangay Branch',

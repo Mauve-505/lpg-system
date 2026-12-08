@@ -33,12 +33,25 @@ A: State-changing requests require `X-CSRF-Token` matching the session token; mi
 **Q: SQL injection protection?**
 A: PDO prepared statements/bound parameters throughout handlers/helpers.
 
+## Ordering and location UX
+**Q: How is the nearest branch determined?**
+A: The client computes great-circle (haversine) distance from the customer's saved address pin, or from the browser fix, to every branch that has coordinates, and selects the smallest. It is a suggestion: the customer can still pick another branch, and branches without a pin are ignored.
+
+**Q: Why is there an extra "Use this location" step on the map?**
+A: Geolocation only proposes a pin. Coordinates are saved only after **Use this location**; **Cancel** discards the proposal, so an inaccurate or mistimed fix is never written silently. Applying the pin also picks the closest service-area city when none is chosen yet.
+
+**Q: Where does the order's delivery address come from?**
+A: New orders pre-fill it from the customer's saved account address. The customer can edit it per order, and the submitted `delivery_*` fields are stored on that order; editing an existing order keeps that order's own address.
+
+**Q: Is customer location data private?**
+A: Location is optional, stored with the address only for delivery and branch selection, and covered by the privacy notice. No analytics or ad scripts are included; the OpenStreetMap preview is loaded only when the map is opened.
+
 ## Operations / demo
 **Q: How do you set up a demo?**
-A: Import `database/schema.sql` into a local demo DB, configure `api/config.php`, run `php database/seed.php --demo`. Use demo credentials from setup docs.
+A: Import `database/schema.sql` into a local demo DB, configure `api/config.php`, run `php database/seed.php --demo`. The seed creates Main Branch (Zamboanga City) and Jolo Branch with map pins, plus demo staff, delivery and customer accounts. Use the demo credentials from the setup docs.
 
 **Q: How do you know it works?**
-A: Automated API suite: `php tests/run.php` on disposable `lpg_test` (626 passed, 0 failed). Manual role workflow demo script included.
+A: Automated API suite: `php tests/run.php` on disposable `lpg_test` (630 passed, 0 failed). Manual role workflow demo script included.
 
 **Q: What is not production-ready yet?**
 A: Real business identity/contact/branch/pricing/legal/hosting/SMS decisions, production deployment hardening, and real-DB migration approval. No production actions were taken.

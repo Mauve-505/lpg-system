@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { get, getPage, publicGet, query } from './api'
+import { adoptExternalAddress, cityPinAfterChange } from './addressLogic'
+import { manilaDate, monthStartOf } from './dates'
 
 export const Ctx = createContext(null)
 export const useApp = () => useContext(Ctx)
@@ -15,12 +18,10 @@ export const peso = n => '₱' + Number(n || 0).toLocaleString('en-PH', {
 
 export const num = n => Number(n || 0).toLocaleString('en-PH')
 
-export const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+export const today = () => manilaDate()
 
-export const monthStart = () => {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`
-}
+// Derive the month start from the same Manila date, not the device timezone.
+export const monthStart = () => monthStartOf(today())
 
 export function formatDate(value) {
   if (!value) return '—'
@@ -48,6 +49,34 @@ export const hasCoords = row => {
   const lat = Number(row?.latitude)
   const lng = Number(row?.longitude)
   return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)
+}
+
+/** Great-circle distance in kilometres between two latitude/longitude rows. */
+export function distanceKm(a, b) {
+  const R = 6371
+  const rad = d => (d * Math.PI) / 180
+  const lat1 = Number(a.latitude)
+  const lng1 = Number(a.longitude)
+  const lat2 = Number(b.latitude)
+  const lng2 = Number(b.longitude)
+  const dLat = rad(lat2 - lat1)
+  const dLng = rad(lng2 - lng1)
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * Closest branch to an origin that has coordinates. Returns { branch, km } or
+ * null when neither the origin nor any branch has a usable pin.
+ */
+export function nearestBranch(branches = [], origin) {
+  if (!hasCoords(origin)) return null
+  const ranked = (Array.isArray(branches) ? branches : [])
+    .filter(hasCoords)
+    .map(branch => ({ branch, km: distanceKm(origin, branch) }))
+    .sort((x, y) => x.km - y.km)
+  return ranked[0] || null
 }
 
 /* -------------------------------------------------------------------------- */
@@ -129,8 +158,11 @@ export function PersonNameFields({ value = {}, required = false, autoFocus = fal
  * catalogue city yet, the original free-text address is shown so older records
  * stay editable and existing tests/clients keep working.
  */
+/* A pin farther than this from every service-area city gets a warning. */
+const FAR_FROM_SERVICE_AREA_KM = 50
+
 export function AddressFields({
-  prefix = '', value = {}, label = 'Address', required = false, idPrefix = 'addr',
+  prefix = '', value = {}, label = 'Address', required = false, idPrefix = 'addr', onChange,
 }) {
   const { tr } = useApp() || {}
   const catalog = useAddressCatalog()
@@ -143,36 +175,104 @@ export function AddressFields({
   const [street, setStreet] = useState(value?.street || '')
   const [lat, setLat] = useState(value?.latitude ?? '')
   const [lng, setLng] = useState(value?.longitude ?? '')
-  const [mapOpen, setMapOpen] = useState(false)
+  const [mapMode, setMapMode] = useState(null) // null | 'view' | 'pick'
+  const [pending, setPending] = useState(null)
   const [locating, setLocating] = useState(false)
+  const [geoError, setGeoError] = useState('')
+  const [geoNotice, setGeoNotice] = useState('')
+  // `dirty` protects in-progress input; `pinSource` tells an automatic city pin
+  // apart from one the customer confirmed (GPS) or that came from a saved address.
+  const dirty = useRef(false)
+  const pinSource = useRef(hasCoords({ latitude: value?.latitude, longitude: value?.longitude }) ? 'user' : null)
 
   const city = cities.find(c => c.name === cityName)
   const barangays = city?.barangays || []
   const coords = hasCoords({ latitude: lat, longitude: lng })
 
+  // The account address can resolve after this form opens. Adopt it once, but
+  // never after the customer has started editing.
+  useEffect(() => {
+    if (dirty.current) return
+    const next = adoptExternalAddress({}, value)
+    pinSource.current = next.pinSource
+    setMode(next.mode)
+    setCityName(next.city)
+    setBarangay(next.barangay)
+    setStreet(next.street)
+    setLat(next.latitude)
+    setLng(next.longitude)
+    // Re-run only when the external address fields actually change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value?.address, value?.city, value?.barangay, value?.street, value?.latitude, value?.longitude])
+
   function chooseCity(name) {
+    dirty.current = true
+    setGeoNotice('')
     setCityName(name)
     setBarangay('')
     const next = cities.find(c => c.name === name)
-    if (next && !coords) {
-      setLat(next.latitude ?? '')
-      setLng(next.longitude ?? '')
-    }
+    const pin = cityPinAfterChange({ latitude: lat, longitude: lng }, next, pinSource.current)
+    pinSource.current = pin.pinSource
+    setLat(pin.latitude)
+    setLng(pin.longitude)
   }
 
   function locate() {
-    if (!navigator.geolocation) return
+    setGeoError('')
+    setGeoNotice('')
+    if (!navigator.geolocation) {
+      setGeoError(tr ? tr('address.locationUnsupported', 'This browser cannot read your location.') : 'This browser cannot read your location.')
+      return
+    }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
       pos => {
-        setLat(pos.coords.latitude.toFixed(6))
-        setLng(pos.coords.longitude.toFixed(6))
+        // Keep the pin pending until the customer confirms it in the map modal.
+        setPending({
+          lat: pos.coords.latitude.toFixed(6),
+          lng: pos.coords.longitude.toFixed(6),
+        })
         setLocating(false)
-        setMapOpen(true)
+        setMapMode('pick')
       },
-      () => setLocating(false),
+      () => {
+        setLocating(false)
+        setGeoError(tr ? tr('address.locationError', 'Could not get your location. Check the browser permission and try again.') : 'Could not get your location. Check the browser permission and try again.')
+      },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 },
     )
+  }
+
+  function applyPending() {
+    if (!pending) return
+    const nextLat = pending.lat
+    const nextLng = pending.lng
+    dirty.current = true
+    pinSource.current = 'user'
+    setLat(nextLat)
+    setLng(nextLng)
+    setGeoNotice('')
+    const near = cities.length
+      ? nearestBranch(cities, { latitude: Number(nextLat), longitude: Number(nextLng) })
+      : null
+    // A pin far from every service-area city is probably a mistake (or a
+    // customer outside the delivery area). Warn instead of silently guessing.
+    if (near && near.km > FAR_FROM_SERVICE_AREA_KM) {
+      setGeoNotice(
+        `This pin is ${near.km.toFixed(0)} km from ${near.branch.name}. ` +
+        'Check that it is inside the service area before ordering.',
+      )
+    }
+    // When no city was chosen yet, select the closest service-area city so the
+    // province/region/postal fields fill in. The customer still picks the
+    // barangay and types the street.
+    if (!cityName && near) {
+      setCityName(near.branch.name)
+      setBarangay('')
+    }
+    onChange?.({ latitude: nextLat, longitude: nextLng })
+    setPending(null)
+    setMapMode(null)
   }
 
   return (
@@ -182,7 +282,7 @@ export function AddressFields({
         <button
           type="button"
           className="ghost sm"
-          onClick={() => setMode(m => (m === 'structured' ? 'legacy' : 'structured'))}
+          onClick={() => { dirty.current = true; setMode(m => (m === 'structured' ? 'legacy' : 'structured')) }}
         >
           {mode === 'structured'
             ? (tr ? tr('address.typeInstead', 'Type an address instead') : 'Type an address instead')
@@ -196,6 +296,7 @@ export function AddressFields({
             name={prefix + 'address'}
             maxLength={200}
             defaultValue={value?.address || ''}
+            onChange={() => { dirty.current = true }}
             placeholder={tr ? tr('address.legacyPlaceholder', 'House no., street, barangay, city') : 'House no., street, barangay, city'}
             required={required}
             autoComplete="street-address"
@@ -219,7 +320,7 @@ export function AddressFields({
             <select
               name={prefix + 'barangay'}
               value={barangay}
-              onChange={e => setBarangay(e.target.value)}
+              onChange={e => { dirty.current = true; setBarangay(e.target.value) }}
               disabled={!cityName}
               required={required}
             >
@@ -232,7 +333,7 @@ export function AddressFields({
               name={prefix + 'street'}
               maxLength={160}
               value={street}
-              onChange={e => setStreet(e.target.value)}
+              onChange={e => { dirty.current = true; setStreet(e.target.value) }}
               required={required}
               autoComplete="address-line1"
             />
@@ -247,27 +348,42 @@ export function AddressFields({
                 : (tr ? tr('address.pickCityHint', 'Choose a city to fill province, region and postal code.') : 'Choose a city to fill province, region and postal code.')}
             </span>
             <span className="addr-actions">
+              <span className="hint">
+                {coords ? `Pin set · ${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}` : 'No map pin'}
+              </span>
               <button type="button" className="ghost sm" onClick={locate} disabled={locating}>
                 {locating
                   ? (tr ? tr('address.locating', 'Finding you…') : 'Finding you…')
                   : (tr ? tr('address.useLocation', 'Use my location') : 'Use my location')}
               </button>
               {coords && (
-                <button type="button" className="ghost sm" onClick={() => setMapOpen(true)}>
+                <button type="button" className="ghost sm" onClick={() => setMapMode('view')}>
                   {tr ? tr('address.viewMap', 'View map') : 'View map'}
                 </button>
               )}
             </span>
           </div>
+          {geoError && <p className="form-error full" role="alert">{geoError}</p>}
+          {geoNotice && <p className="hint full" role="status">{geoNotice}</p>}
         </>
       )}
 
-      {mapOpen && coords && (
+      {mapMode === 'pick' && pending && (
+        <MapModal
+          lat={Number(pending.lat)}
+          lng={Number(pending.lng)}
+          title={tr ? tr('address.confirmLocation', 'Confirm your location') : 'Confirm your location'}
+          applyLabel={tr ? tr('address.applyLocation', 'Use this location') : 'Use this location'}
+          onApply={applyPending}
+          onClose={() => { setMapMode(null); setPending(null) }}
+        />
+      )}
+      {mapMode === 'view' && coords && (
         <MapModal
           lat={Number(lat)}
           lng={Number(lng)}
           title={label}
-          onClose={() => setMapOpen(false)}
+          onClose={() => setMapMode(null)}
         />
       )}
     </div>
@@ -278,7 +394,7 @@ export function AddressFields({
 /* Maps                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export function MapModal({ lat, lng, title = 'Delivery location', onClose }) {
+export function MapModal({ lat, lng, title = 'Delivery location', applyLabel, onApply, onClose }) {
   const latN = Number(lat)
   const lngN = Number(lng)
   const pad = 0.012
@@ -286,20 +402,24 @@ export function MapModal({ lat, lng, title = 'Delivery location', onClose }) {
   const embed = 'https://www.openstreetmap.org/export/embed.html?bbox=' +
     encodeURIComponent(bbox) + '&layer=mapnik&marker=' + encodeURIComponent(latN + ',' + lngN)
   const google = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(latN + ',' + lngN)
+  const picking = typeof onApply === 'function'
   return (
     <Modal
       title={title}
-      submit="Close"
+      submit={picking ? (applyLabel || 'Apply') : 'Close'}
+      cancel={picking}
       wide
       onClose={onClose}
-      onSubmit={async () => onClose?.()}
+      onSubmit={async () => (picking ? onApply() : onClose?.())}
     >
       <div className="map-frame full">
         <iframe title={title} src={embed} loading="lazy" referrerPolicy="no-referrer" />
       </div>
       <p className="hint full">
-        {latN.toFixed(6)}, {lngN.toFixed(6)} ·{' '}
-        <a href={google} target="_blank" rel="noreferrer">Open in Google Maps</a>
+        {picking
+          ? 'Check the pin marks where you are. Apply it to use this location, or cancel to keep the current address.'
+          : <>{latN.toFixed(6)}, {lngN.toFixed(6)} ·{' '}
+            <a href={google} target="_blank" rel="noreferrer">Open in Google Maps</a></>}
       </p>
     </Modal>
   )
@@ -412,22 +532,35 @@ export function useDone(onClose) {
 
 export function Modal({
   title, onClose, onSubmit, submit = 'Save', danger = false, wide = false,
-  children, intro, submitDisabled = false,
+  children, intro, submitDisabled = false, cancel = true,
 }) {
   const ref = useRef(null)
   const { toast } = useApp()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const titleId = useId()
+  const errorId = useId()
 
   useEffect(() => {
     const el = ref.current
-    if (el && !el.open) el.showModal()
+    if (el && !el.open) {
+      el.showModal()
+      // Native <dialog> focuses its first focusable element, which is the
+      // close button. Move focus to the first real field instead.
+      const first = el.querySelector(
+        'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])',
+      )
+      first?.focus()
+    }
     return () => { if (el?.open) el.close() }
   }, [])
 
   async function go(ev) {
     ev.preventDefault()
+    // The dialog is portaled to <body>, but React events still bubble through
+    // the React tree (for example the map picker rendered inside signup).
+    // Keep its submit from reaching the outer form.
+    ev.stopPropagation()
     if (busy) return
     setBusy(true)
     setError('')
@@ -444,7 +577,7 @@ export function Modal({
     }
   }
 
-  return (
+  return createPortal(
     <dialog
       ref={ref}
       className={wide ? 'wide' : undefined}
@@ -452,24 +585,25 @@ export function Modal({
       onClose={() => onClose?.()}
       onClick={e => e.target === ref.current && ref.current.close()}
     >
-      <form onSubmit={go}>
+      <form onSubmit={go} aria-describedby={error ? errorId : undefined}>
         <header>
           <h3 id={titleId}>{title}</h3>
           <button type="button" className="ic" aria-label="Close" onClick={() => ref.current?.close()}>×</button>
         </header>
         <div className="fields">
           {intro && <p className="hint">{intro}</p>}
-          {error && <p className="form-error full" role="alert">{error}</p>}
+          {error && <p id={errorId} className="form-error full" role="alert">{error}</p>}
           {children}
         </div>
         <footer>
-          <button type="button" className="ghost" onClick={() => ref.current?.close()}>Cancel</button>
-          <button className={danger ? 'danger' : 'primary'} disabled={busy || submitDisabled}>
+          {cancel && <button type="button" className="ghost" onClick={() => ref.current?.close()}>Cancel</button>}
+          <button className={danger ? 'danger' : 'primary'} disabled={busy || submitDisabled} aria-busy={busy}>
             {busy ? 'Working…' : submit}
           </button>
         </footer>
       </form>
-    </dialog>
+    </dialog>,
+    document.body,
   )
 }
 

@@ -74,7 +74,7 @@ Common codes: `validation_error`, `invalid_json`, `unsupported_media_type`,
 | POST | `/api/logout` | Destroys the session. |
 | POST | `/api/register` | Customer signup; logs in immediately. Fields: `name`, `username`, `contact`, `address`, `password`; `otp_code` only when OTP is enabled. |
 | POST | `/api/auth/request-otp` | Starts phone verification (provider required for real SMS). |
-| GET | `/api/branches/public` | Active branches for the marketing site. |
+| GET | `/api/branches/public` | Active branches for the marketing site, including structured address, map pin (latitude/longitude) and fees. |
 | GET | `/api/sizes` | Active sizes; optional `?branch_id=` for branch prices. |
 
 ### Session

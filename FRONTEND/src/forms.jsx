@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { del, get, patch, post, publicGet, put, withBranch } from './api'
 import {
-  AddressFields, Badge, BranchSelect, MapLink, Modal, PersonNameFields, copyText, formatDate, peso, today, useApp, useDone,
+  AddressFields, Badge, BranchSelect, MapLink, Modal, PersonNameFields, copyText, distanceKm, formatDate,
+  hasCoords, nearestBranch, peso, today, useApp, useDone,
 } from './ui'
 
 /* -------------------------------------------------------------------------- */
@@ -1062,10 +1063,22 @@ export function ResetPasswordForm({ user, onClose }) {
 /* Orders                                                                     */
 /* -------------------------------------------------------------------------- */
 
-export function OrderForm({ order, onClose }) {
-  const { branches, sizes: globalSizes, tr } = useApp()
+export function OrderForm({ order, account, onClose }) {
+  const { branches, sizes: globalSizes, tr, toast } = useApp()
   const done = useDone(onClose)
-  const [branchId, setBranchId] = useState(order?.branch_id ? String(order.branch_id) : (branches[0]?.id ? String(branches[0].id) : ''))
+  const savedOrigin = hasCoords(account)
+    ? { latitude: Number(account.latitude), longitude: Number(account.longitude) }
+    : null
+  const initialNearest = nearestBranch(branches, savedOrigin)
+  const [branchId, setBranchId] = useState(
+    order?.branch_id
+      ? String(order.branch_id)
+      : (initialNearest ? String(initialNearest.branch.id) : (branches[0]?.id ? String(branches[0].id) : '')),
+  )
+  const [origin, setOrigin] = useState(savedOrigin)
+  const [detecting, setDetecting] = useState(false)
+  const [detectError, setDetectError] = useState('')
+  const branchTouched = useRef(false)
   const [requested, setRequested] = useState(() => {
     if (order?.requested_date) return order.requested_date
     const initial = branches.find(b => String(b.id) === String(branchId))
@@ -1079,17 +1092,79 @@ export function OrderForm({ order, onClose }) {
   const [rush, setRush] = useState(Number(order?.is_rush) === 1)
   const [outside, setOutside] = useState(Number(order?.is_outside_zone) === 1)
 
+  // The account query can resolve after this modal opens; adopt its saved
+  // address as the origin once it arrives, and default to the nearest branch
+  // unless the customer has already chosen one.
+  useEffect(() => {
+    if (origin || !hasCoords(account)) return
+    const next = { latitude: Number(account.latitude), longitude: Number(account.longitude) }
+    setOrigin(next)
+    if (!order && !branchTouched.current) {
+      const near = nearestBranch(branches, next)
+      if (near) setBranchId(String(near.branch.id))
+    }
+  }, [account, branches, order, origin])
+
   const branch = branches.find(b => String(b.id) === String(branchId))
+  const nearest = nearestBranch(branches, origin)
   const rushFee = rush ? Number(branch?.rush_fee || 0) : 0
   const outsideFee = outside ? Number(branch?.outside_zone_fee || 0) : 0
-  const deliveryValue = order ? {
+  const orderDelivery = order ? {
     address: order.delivery_address,
     street: order.delivery_street,
     barangay: order.delivery_barangay,
     city: order.delivery_city,
     latitude: order.delivery_latitude,
     longitude: order.delivery_longitude,
+  } : null
+  const savedDelivery = account ? {
+    address: account.address,
+    street: account.street,
+    barangay: account.barangay,
+    city: account.city,
+    latitude: account.latitude,
+    longitude: account.longitude,
   } : {}
+  // New orders start with the address entered at registration. Editing keeps
+  // the address stored on that order (falling back to the account address for
+  // older orders that have none).
+  const hasOrderDelivery = orderDelivery && (
+    orderDelivery.address || orderDelivery.street || orderDelivery.barangay
+    || orderDelivery.city || hasCoords(orderDelivery)
+  )
+  const deliveryValue = hasOrderDelivery ? orderDelivery : savedDelivery
+
+  function detectNearest() {
+    setDetectError('')
+    if (!navigator.geolocation) {
+      setDetectError('This browser cannot read your location.')
+      return
+    }
+    setDetecting(true)
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        const next = {
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+        }
+        setOrigin(next)
+        const near = nearestBranch(branches, next)
+        if (near) {
+          branchTouched.current = true
+          setBranchId(String(near.branch.id))
+          toast('Nearest branch: ' + near.branch.name + ' (' + near.km.toFixed(1) + ' km)')
+        } else {
+          setDetectError('No branch has a map pin yet. Ask the owner to set branch locations.')
+        }
+        setDetecting(false)
+      },
+      () => {
+        setDetecting(false)
+        setDetectError('Could not get your location. Check the browser permission and try again.')
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 },
+    )
+  }
 
   useEffect(() => {
     if (!branchId) { setSizes([]); return undefined }
@@ -1123,6 +1198,15 @@ export function OrderForm({ order, onClose }) {
     if (order || rush) return
     setRequested(r => (cutoffPassed(branch) && r === today() ? nextDay(today()) : r))
   }, [branchId, order, rush])
+
+  // Branches usually load before the modal opens, but if they arrive later
+  // pick the nearest one instead of leaving the selection blank.
+  useEffect(() => {
+    if (branchId || !branches.length) return
+    const near = nearestBranch(branches, origin)
+    const pick = near?.branch || branches[0]
+    if (pick) setBranchId(String(pick.id))
+  }, [branches, branchId, origin])
 
   const total = lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * linePrice(l, sizes) + (Number(l.deposit_amount) || 0), 0)
     + rushFee + outsideFee
@@ -1167,10 +1251,36 @@ export function OrderForm({ order, onClose }) {
   return (
     <Modal title={order ? 'Edit pending order' : 'Place an order'} submit={order ? tr('common.save') : 'Send order'} wide onClose={onClose} onSubmit={submit}>
       <label className="full">Branch
-        <select value={branchId} onChange={e => setBranchId(e.target.value)} required>
+        <select
+          value={branchId}
+          onChange={e => { branchTouched.current = true; setBranchId(e.target.value) }}
+          required
+        >
           <option value="">Choose branch</option>
-          {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+          {branches.map(b => {
+            const km = origin && hasCoords(b) ? distanceKm(origin, b) : null
+            return (
+              <option key={b.id} value={b.id}>
+                {b.name}{km != null ? ` — ${km.toFixed(1)} km away` : ''}
+              </option>
+            )
+          })}
         </select>
+        <span className="addr-actions">
+          <button type="button" className="ghost sm" onClick={detectNearest} disabled={detecting}>
+            {detecting
+              ? (tr ? tr('order.detectingNearest', 'Finding nearest branch…') : 'Finding nearest branch…')
+              : (tr ? tr('order.detectNearest', 'Detect nearest branch') : 'Detect nearest branch')}
+          </button>
+        </span>
+        {nearest && (
+          <span className="hint">
+            {nearest.km <= 0.05
+              ? `You are at ${nearest.branch.name}.`
+              : `Nearest branch: ${nearest.branch.name} (${nearest.km.toFixed(1)} km from your location).`}
+          </span>
+        )}
+        {detectError && <span className="form-error" role="alert">{detectError}</span>}
       </label>
       <label>{tr('common.date')} requested
         <input
@@ -1194,9 +1304,17 @@ export function OrderForm({ order, onClose }) {
       <label>Time slot
         <input name="time_slot" maxLength={40} defaultValue={order?.time_slot || ''} placeholder="e.g. Morning" />
       </label>
-      <AddressFields value={deliveryValue} label="Delivery address" idPrefix="order-delivery" />
+      <AddressFields
+        value={deliveryValue}
+        label="Delivery address"
+        prefix="delivery_"
+        idPrefix="order-delivery"
+        onChange={coords => setOrigin(coords)}
+      />
       <p className="hint full">
-        Leave the address blank to use the address saved on your account.
+        {order
+          ? 'Leave the address blank to use the address saved on your account.'
+          : 'Pre-filled from the address you entered when you registered. Change it if this order goes somewhere else.'}
         {Number(order?.delivery_latitude) || Number(order?.delivery_longitude)
           ? ' The saved delivery pin is shown in the order list.'
           : ''}

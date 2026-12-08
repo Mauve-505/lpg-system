@@ -8,6 +8,10 @@
 - OTP/SMS provider is not integrated; verification works as a design stub only. With no configured provider, demonstration should not rely on SMS delivery.
 - Session files and rate-limit cleanup rely on PHP/Apache configuration; production operators must set session save path/GC appropriately.
 - Automated tests cover the API and DB invariants extensively; browser UI is verified manually, not with a browser automation suite.
+- Browser geolocation ("Use my location") needs a secure context (HTTPS, or `http://localhost` / `http://127.0.0.1`) and the user's permission. If it is unavailable, the address still works by choosing a city and barangay manually.
+- Nearest-branch selection only considers branches with saved map coordinates; branches without a pin are ignored. The demo seed fills placeholder pins so the feature can be demonstrated.
+- Map previews load OpenStreetMap only when a customer opens the map dialog; that request sends the pin coordinates to openstreetmap.org. No analytics or advertising scripts are included.
+- Orders and customers store an optional latitude/longitude for delivery; the privacy notice must cover this before launch.
 - MySQL 8 / MariaDB 10.4+ required for generated stored column / unique index behavior used by migration 010.
 - Reports provide operational JSON/CSV data; they are not a full accounting system.
 - Real payment gateway reconciliation is out of scope; GCash/Maya references are manually verified by staff.
