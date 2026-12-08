@@ -56,6 +56,7 @@ this system’s actual data flows.
 | Password hash | Login (plaintext is never stored) |
 | Mobile number | Account, contact, optional OTP |
 | Delivery address | Orders, delivery |
+| Device location / map pin (latitude, longitude), optional | "Use my location" on address forms, nearest-branch selection, delivery routing on the map |
 | Order history | Order list, reports, customer account |
 | Sales records and payment method | Receipts, reports, audit |
 | GCash/Maya reference numbers | Payment verification, order/sale records, duplicate-reference checks, audit |
@@ -74,6 +75,16 @@ payment method, the branch account details used for payment instructions, and
 which staff member verified or rejected the reference and when. Reference
 numbers are retained with the order or sale for audit and duplicate checking.
 Do not add card processing without a PCI-DSS review.
+
+**Location data.** When a customer taps **Use my location**, the browser asks for
+permission and the confirmed latitude/longitude is stored with the address
+(customer profile, order delivery address, or branch). It is used for delivery
+routing and to suggest the nearest branch. Location is optional: the customer
+can choose a city and barangay by hand instead. The map preview is an embedded
+OpenStreetMap frame, so opening it sends the coordinates to openstreetmap.org;
+no analytics or advertising services receive them. The Privacy Policy must
+state this purpose and the permission/consent basis, and the Terms should say
+the pin is used for delivery routing.
 
 Cookies currently in scope:
 
@@ -172,7 +183,7 @@ delivery times, certifications, or “cleaner” fuel claims.
 - [ ] Appoint a Data Protection Officer (DPO) and register with the NPC if
       required for your organisation.
 - [ ] Publish a privacy notice with real identity and contact details.
-- [ ] Document lawful basis and purposes for each data set.
+- [ ] Document lawful basis and purposes for each data set, including optional device location/map pins.
 - [ ] Keep a processing inventory / records of processing.
 - [ ] Define retention and deletion schedules, including backups.
 - [ ] Sign data processing agreements with hosting, SMS, support and backup

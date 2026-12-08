@@ -117,14 +117,13 @@ Output includes the bootstrap username and temporary password. The account is
 forced to change that password at first login. This is deliberate: there is no
 default password that can survive a first login.
 
-Optional sample customers and customer logins:
+Optional local defense/demo dataset (two branch profiles with map pins, branch prices, staff/branch_admin/delivery accounts, customer logins with structured addresses, opening stock, sample transactions):
 
 ```powershell
 C:\xampp\php\php.exe database\seed.php --demo
 ```
 
-Demo customer logins use `customer123`; change or delete them before launch.
-Demo data is only for local testing.
+The script prints the target DB and demo credentials (local/demo only). It is idempotent, and it seeds sample transactions only when no stock movements exist. The demo creates Main Branch (Zamboanga City) and Jolo Branch (Jolo) with placeholder pins and addresses from the service-area catalogue, so address dropdowns and nearest-branch selection can be demonstrated. Change or delete demo accounts and placeholder pins before any real deployment.
 
 ## 5. Build the frontend
 
@@ -195,7 +194,7 @@ C:\xampp\php\php.exe tests\run.php
 Expected tail:
 
 ```
-216 passed, 0 failed
+630 passed, 0 failed
 All API tests passed.
 ```
 

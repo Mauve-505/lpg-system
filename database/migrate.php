@@ -172,6 +172,17 @@ function enforce_migration_preflight(PDO $pdo, string $sql, string $name): void
     try {
         $count = (int) $pdo->query($query)->fetchColumn();
     } catch (Throwable $e) {
+        // If the preflight references schema not present yet (e.g. older pending
+        // migrations create it), skip the guard and let normal migration order apply.
+        $sqlState = $e instanceof PDOException ? (string) $e->getCode() : '';
+        $msgText = $e->getMessage();
+        $missingSchema = $sqlState === '42S02' || $sqlState === '42S22'
+            || stripos($msgText, "doesn't exist") !== false
+            || stripos($msgText, 'Unknown column') !== false;
+        if ($missingSchema) {
+            fwrite(STDERR, "Preflight check for {$name} skipped (schema not present yet): " . $msgText . "\n");
+            return;
+        }
         fwrite(STDERR, "Preflight check for {$name} failed: " . $e->getMessage() . "\n");
         exit(1);
     }

@@ -44,6 +44,10 @@ No Node.js is required at runtime. Node is only needed to build the frontend.
 - Signup and login; forced password change for owner-created accounts.
 - Multi-item orders with branch, cylinder size, quantity, date, time slot,
   delivery address, valve type, notes and deposit.
+- Delivery address pre-filled from the saved account address; an optional
+  "Use my location" map pin is only saved after confirmation.
+- Branch selector shows the distance to each branch and defaults to the nearest
+  branch with a map pin; "Detect nearest branch" uses the current location.
 - Prepaid payment choice: cash on delivery (no reference needed; marked paid
   when the rider delivers) or GCash/Maya with a 4–80 character reference number
   that staff must verify.
@@ -162,7 +166,7 @@ C:\xampp\php\php.exe tests\run.php
 The runner drops and recreates the disposable `lpg_test` database from
 `database/schema.sql`, seeds one owner, starts its own PHP server, exercises the
 HTTP API and database invariants, then stops the server. Current result:
-**216 passed, 0 failed**.
+**630 passed, 0 failed** (disposable `lpg_test` DB; last verified during defense hardening).
 
 Test credentials are created by the suite and are **not** production accounts:
 `admin / OwnerPass123!`, `staffmain / StaffFinal123!`,
