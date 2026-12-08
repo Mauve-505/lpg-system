@@ -240,6 +240,7 @@ function api_report_empties(): void
                       WHERE s.customer_id=c.id AND s.is_void=0{$sc}),0) empties_owed
          FROM customers c
          WHERE c.is_active=1
+         GROUP BY c.id, c.name, c.contact, c.address
          HAVING empties_owed > 0
          ORDER BY empties_owed DESC, c.name
          LIMIT 5000",

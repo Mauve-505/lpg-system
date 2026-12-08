@@ -480,6 +480,97 @@ function check_migration_guard(string $root, array $config): void
     }
 }
 
+/**
+ * Exercise migration 010 preflight guards against disposable test data.
+ * Uses --dry-run so no schema changes are applied.
+ */
+function check_migration_010_guard(string $root, array $config): void
+{
+    section('Migration 010 preflight guards');
+
+    $migDb = 'lpg_mig010_test';
+    $creds = $config['db'];
+    $refusal = 'Migration 010 blocked: duplicate active sales per order or duplicate non-null order sale links found.';
+    $serverDsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $creds['host'], (int) $creds['port']);
+    $server = new PDO($serverDsn, (string) $creds['user'], (string) $creds['pass'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    ]);
+
+    $configFile = tempnam(sys_get_temp_dir(), 'lpg_mig010_cfg_');
+    if ($configFile === false) {
+        throw new RuntimeException('Could not create a temporary migration config.');
+    }
+    $migConfig = $config;
+    $migConfig['db']['name'] = $migDb;
+    file_put_contents($configFile, "<?php\nreturn " . var_export($migConfig, true) . ";\n");
+
+    try {
+        $server->exec('DROP DATABASE IF EXISTS `' . $migDb . '`');
+        $server->exec('CREATE DATABASE `' . $migDb . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+        $mig = new PDO(
+            $serverDsn . ';dbname=' . $migDb,
+            (string) $creds['user'],
+            (string) $creds['pass'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+        );
+        $mig->exec(
+            'CREATE TABLE sales (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                order_id INT NULL,
+                is_void TINYINT(1) NOT NULL DEFAULT 0
+             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $mig->exec(
+            'CREATE TABLE orders (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                sale_id INT NULL
+             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $mig->exec(
+            'CREATE TABLE schema_migrations (
+                version VARCHAR(50) PRIMARY KEY,
+                applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $mark = $mig->prepare('INSERT INTO schema_migrations (version) VALUES (?)');
+        foreach ([
+            '001_add_branches',
+            '002_customer_home_branch',
+            '003_structured_names_addresses_delivery',
+            '004_rush_same_day_fee',
+            '005_prepaid_payments',
+            '006_operational_hardening',
+            '007_hygiene',
+            '008_transfer_receiving',
+            '009_cod_paid_on_delivery',
+        ] as $version) {
+            $mark->execute([$version]);
+        }
+
+        // Conflict A: duplicate active sales for the same order.
+        $mig->exec('INSERT INTO sales (id, order_id, is_void) VALUES (1, 10, 0), (2, 10, 0)');
+        $blocked = run_cli_script($root, $configFile, 'database/migrate.php', ['--dry-run', '--no-backup']);
+        check($blocked['status'] !== 0, '010 preflight blocks duplicate active sales per order', 'status=' . $blocked['status'] . ' stderr=' . substr($blocked['stderr'], 0, 400));
+        check(strpos($blocked['stderr'], $refusal) !== false, '010 preflight message is shown for duplicate active sales', substr($blocked['stderr'], 0, 400));
+
+        // Fix conflict A, introduce conflict B: duplicate non-null order sale links.
+        $mig->exec('UPDATE sales SET is_void=1 WHERE id=2');
+        $mig->exec('INSERT INTO orders (id, sale_id) VALUES (100, 1), (101, 1)');
+        $blocked2 = run_cli_script($root, $configFile, 'database/migrate.php', ['--dry-run', '--no-backup']);
+        check($blocked2['status'] !== 0, '010 preflight blocks duplicate non-null order sale links', 'status=' . $blocked2['status'] . ' stderr=' . substr($blocked2['stderr'], 0, 400));
+        check(strpos($blocked2['stderr'], $refusal) !== false, '010 preflight message is shown for duplicate order sale links', substr($blocked2['stderr'], 0, 400));
+
+        // Resolve conflict B: guard passes (dry-run) with no data changes.
+        $mig->exec('UPDATE orders SET sale_id=NULL WHERE id=101');
+        $settled = run_cli_script($root, $configFile, 'database/migrate.php', ['--dry-run', '--no-backup']);
+        check($settled['status'] === 0, '010 preflight passes after conflicts are resolved', 'status=' . $settled['status'] . ' stdout=' . substr($settled['stdout'], 0, 400) . ' stderr=' . substr($settled['stderr'], 0, 400));
+        check(strpos($settled['stdout'], 'Dry run: no changes made.') !== false, '010 dry run completes after preflight passes');
+    } finally {
+        $server->exec('DROP DATABASE IF EXISTS `' . $migDb . '`');
+        @unlink($configFile);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Boot                                                                      */
 /* ------------------------------------------------------------------------- */
@@ -1264,6 +1355,28 @@ try {
     check($emptiesRow !== null, 'empties report includes the customer');
     check((int) ($emptiesRow['empties_owed'] ?? -1) === 2, 'empties report shows 2 owed');
 
+    $r = $owner->request('GET', '/api/reports/empties?branch_id=' . $mainId);
+    expect($r, 200, 'empties report loads for a specific branch');
+    $mainEmptiesRow = null;
+    foreach (($r['json']['rows'] ?? []) as $row) {
+        if ((int) ($row['id'] ?? 0) === $customerId) {
+            $mainEmptiesRow = $row;
+        }
+    }
+    check($mainEmptiesRow !== null, 'branch-scoped empties report includes the customer');
+    check((int) ($mainEmptiesRow['empties_owed'] ?? -1) === 1, 'branch-scoped empties report shows only that branch owed count');
+
+    $r = $owner->request('GET', '/api/reports/empties?branch_id=' . $northId);
+    expect($r, 200, 'empties report loads for the north branch');
+    $northEmptiesRow = null;
+    foreach (($r['json']['rows'] ?? []) as $row) {
+        if ((int) ($row['id'] ?? 0) === $customerId) {
+            $northEmptiesRow = $row;
+        }
+    }
+    check($northEmptiesRow !== null, 'north empties report includes the customer');
+    check((int) ($northEmptiesRow['empties_owed'] ?? -1) === 1, 'north empties report shows only north owed count');
+
     /* --------------------------------------------------------------------- */
     section('Branch scoping on reads and audit trail');
     /* --------------------------------------------------------------------- */
@@ -1943,6 +2056,153 @@ try {
     expect($r, 200, 'COD delivered sale reloads');
     check(($r['json']['payment_method'] ?? '') === 'cash' && has_null_field(is_array($r['json']) ? $r['json'] : [], 'payment_reference'), 'COD sale records cash with no reference');
 
+    // Regression (Phase 1): voiding a sale created by order delivery must
+    // reconcile the order so it is not left delivered/linked to a voided sale.
+    $r = $owner->request('DELETE', '/api/sales/' . $codOnlySaleId, ['reason' => 'Delivered by mistake'], $northHeader);
+    expect($r, 200, 'owner voids a sale that was created from an order');
+    $r = $owner->request('GET', '/api/sales/' . $codOnlySaleId, null, $northHeader);
+    expect($r, 200, 'voided order-linked sale reloads');
+    check((int) ($r['json']['is_void'] ?? 0) === 1, 'order-linked sale is marked void');
+
+    $r = $owner->request('GET', '/api/orders/' . $codOnlyId, null, $northHeader);
+    expect($r, 200, 'order reloads after its sale was voided');
+    check(($r['json']['status'] ?? '') === 'approved', 'voided sale returns linked order to approved');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'sale_id'), 'voided sale clears the linked order sale_id');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'delivered_at'), 'voided sale clears the linked order delivered_at');
+    check(($r['json']['payment_status'] ?? '') === 'unpaid', 'voided COD delivery resets cash payment to unpaid');
+
+    // After reconciliation the order can be delivered again (creates a new sale).
+    $r = $owner->request('POST', '/api/orders/' . $codOnlyId . '/deliver', [], $northHeader);
+    expect($r, 200, 'reconciled COD order can be delivered again after sale void');
+    $codOnlyResaleId = (int) ($r['json']['sale_id'] ?? 0);
+    check($codOnlyResaleId > 0 && $codOnlyResaleId !== $codOnlySaleId, 're-delivery creates a new sale record');
+    $r = $owner->request('GET', '/api/orders/' . $codOnlyId, null, $northHeader);
+    expect($r, 200, 're-delivered COD order reloads');
+    check(($r['json']['status'] ?? '') === 'delivered', 're-delivered order is delivered');
+    check((int) ($r['json']['sale_id'] ?? 0) === $codOnlyResaleId, 're-delivered order points to the new sale');
+    check(($r['json']['payment_status'] ?? '') === 'paid', 're-delivered COD order is paid again after delivery');
+
+    // Regression (Phase 1): DB-level protection blocks a second active sale for one order.
+    $dupSaleBlocked = false;
+    try {
+        $st = $pdo->prepare(
+            'INSERT INTO sales (branch_id, sale_date, customer_id, payment_method, subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee, total_amount, order_id, created_by)
+             VALUES (?,?,?,?,0,0,0,0,0,0,0,?,?)'
+        );
+        $st->execute([$northId, $today, $customerId, 'cash', $codOnlyId, 1]);
+        $pdo->prepare('DELETE FROM sales WHERE id=?')->execute([(int) $pdo->lastInsertId()]);
+    } catch (PDOException $e) {
+        $dupSaleBlocked = $e->getCode() === '23000';
+    }
+    check($dupSaleBlocked, 'database rejects a second active sale for the same order');
+
+    // Regression (Phase 1 review): GCash/Maya void reconciliation preserves verified
+    // payment status, and orders can complete a second void/redelivery lifecycle.
+    $r = $owner->request('GET', '/api/orders/' . $gcashOrderId, null, $northHeader);
+    expect($r, 200, 'GCash delivered order reloads before void/reconcile test');
+    $gcashSaleId = (int) ($r['json']['sale_id'] ?? 0);
+    check($gcashSaleId > 0, 'GCash delivered order has a linked sale before void');
+
+    $r = $owner->request('DELETE', '/api/sales/' . $gcashSaleId, ['reason' => 'GCash sale voided for reconciliation test'], $northHeader);
+    expect($r, 200, 'owner voids a GCash-linked sale');
+    $r = $owner->request('GET', '/api/orders/' . $gcashOrderId, null, $northHeader);
+    expect($r, 200, 'GCash order reloads after sale void');
+    check(($r['json']['status'] ?? '') === 'approved', 'GCash voided sale returns order to approved');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'sale_id'), 'GCash void clears linked sale_id');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'delivered_at'), 'GCash void clears delivered_at');
+    check(($r['json']['payment_status'] ?? '') === 'verified', 'GCash void preserves verified payment status');
+
+    $r = $owner->request('POST', '/api/orders/' . $gcashOrderId . '/deliver', ['proof_of_delivery' => 'GCash redelivery'], $northHeader);
+    expect($r, 200, 'verified GCash order can be re-delivered after sale void');
+    $gcashResaleId = (int) ($r['json']['sale_id'] ?? 0);
+    check($gcashResaleId > 0 && $gcashResaleId !== $gcashSaleId, 'GCash re-delivery creates a new sale');
+
+    // Second lifecycle: void again, then deliver again.
+    $r = $owner->request('DELETE', '/api/sales/' . $gcashResaleId, ['reason' => 'GCash second void lifecycle'], $northHeader);
+    expect($r, 200, 'owner voids the re-delivered GCash sale (second lifecycle)');
+    $r = $owner->request('GET', '/api/orders/' . $gcashOrderId, null, $northHeader);
+    expect($r, 200, 'GCash order reloads after second void');
+    check(($r['json']['status'] ?? '') === 'approved', 'second GCash void returns order to approved');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'sale_id'), 'second GCash void clears sale_id');
+    check(($r['json']['payment_status'] ?? '') === 'verified', 'second GCash void preserves verified payment status');
+
+    $r = $owner->request('POST', '/api/orders/' . $gcashOrderId . '/deliver', ['proof_of_delivery' => 'GCash redelivery 2'], $northHeader);
+    expect($r, 200, 'GCash order can be delivered again after second void lifecycle');
+    $gcashResaleId2 = (int) ($r['json']['sale_id'] ?? 0);
+    check($gcashResaleId2 > 0 && $gcashResaleId2 !== $gcashResaleId, 'second GCash re-delivery creates a new sale');
+    $r = $owner->request('GET', '/api/orders/' . $gcashOrderId, null, $northHeader);
+    expect($r, 200, 'GCash order reloads after second re-delivery');
+    check(($r['json']['status'] ?? '') === 'delivered', 'second GCash re-delivery leaves order delivered');
+    check((int) ($r['json']['sale_id'] ?? 0) === $gcashResaleId2, 'second GCash re-delivery links the new sale');
+    check(($r['json']['payment_status'] ?? '') === 'verified', 'GCash payment remains verified after second re-delivery');
+
+    $r = $owner->request('GET', '/api/orders/' . $mayaOrderId, null, $northHeader);
+    expect($r, 200, 'Maya delivered order reloads before void/reconcile test');
+    $mayaSaleId = (int) ($r['json']['sale_id'] ?? 0);
+    check($mayaSaleId > 0, 'Maya delivered order has a linked sale before void');
+    $r = $owner->request('DELETE', '/api/sales/' . $mayaSaleId, ['reason' => 'Maya sale voided for reconciliation test'], $northHeader);
+    expect($r, 200, 'owner voids a Maya-linked sale');
+    $r = $owner->request('GET', '/api/orders/' . $mayaOrderId, null, $northHeader);
+    expect($r, 200, 'Maya order reloads after sale void');
+    check(($r['json']['status'] ?? '') === 'approved', 'Maya voided sale returns order to approved');
+    check(has_null_field(is_array($r['json']) ? $r['json'] : [], 'sale_id'), 'Maya void clears linked sale_id');
+    check(($r['json']['payment_status'] ?? '') === 'verified', 'Maya void preserves verified payment status');
+    $r = $owner->request('POST', '/api/orders/' . $mayaOrderId . '/deliver', [], $northHeader);
+    expect($r, 200, 'verified Maya order can be re-delivered after sale void');
+    $r = $owner->request('GET', '/api/orders/' . $mayaOrderId, null, $northHeader);
+    expect($r, 200, 'Maya order reloads after re-delivery');
+    check(($r['json']['status'] ?? '') === 'delivered', 'Maya re-delivery leaves order delivered');
+    check(($r['json']['payment_status'] ?? '') === 'verified', 'Maya payment remains verified after re-delivery');
+
+    // Regression (Phase 1 review): DB-level protection blocks duplicate orders.sale_id links.
+    $dupOrderSaleLinkBlocked = false;
+    $st = $pdo->prepare('SELECT sale_id FROM orders WHERE id=?');
+    $st->execute([$gcashOrderId]);
+    $gcashSaleRow = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+    $st = $pdo->prepare('SELECT sale_id FROM orders WHERE id=?');
+    $st->execute([$mayaOrderId]);
+    $mayaSaleRow = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+    $gcashLinkedSaleId = (int) ($gcashSaleRow['sale_id'] ?? 0);
+    $mayaLinkedSaleId = (int) ($mayaSaleRow['sale_id'] ?? 0);
+    if ($gcashLinkedSaleId > 0 && $mayaLinkedSaleId > 0 && $gcashLinkedSaleId !== $mayaLinkedSaleId) {
+        try {
+            $st = $pdo->prepare('UPDATE orders SET sale_id=? WHERE id=?');
+            $st->execute([$gcashLinkedSaleId, $mayaOrderId]);
+        } catch (PDOException $e) {
+            $dupOrderSaleLinkBlocked = $e->getCode() === '23000';
+        }
+    }
+    check($dupOrderSaleLinkBlocked, 'database rejects duplicate orders.sale_id linkage');
+
+    // Regression (Phase 1 review): API maps uniqueness-constraint conflicts to 409 (no raw SQL leak).
+    $r = $customer->request('POST', '/api/my/orders', [
+        'branch_id' => $northId,
+        'pay' => 'cash',
+        'requested_date' => $today,
+        'items' => [['size_id' => $size1, 'qty' => 1]],
+    ]);
+    expect($r, 201, 'customer places a COD order for API conflict-handling test');
+    $conflictOrderId = (int) ($r['json']['id'] ?? 0);
+    $r = $owner->request('POST', '/api/orders/' . $conflictOrderId . '/approve', null, $northHeader);
+    expect($r, 200, 'owner approves the conflict-handling test order');
+    $r = $owner->request('POST', '/api/orders/' . $conflictOrderId . '/deliver', [], $northHeader);
+    expect($r, 200, 'owner delivers the conflict-handling test order');
+    $st = $pdo->prepare('SELECT sale_id, status, delivered_at FROM orders WHERE id=?');
+    $st->execute([$conflictOrderId]);
+    $conflictSaleRow = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+    $conflictSaleId = (int) ($conflictSaleRow['sale_id'] ?? 0);
+    $conflictDeliveredAt = $conflictSaleRow['delivered_at'] ?? null;
+    // Simulate inconsistent state: order reopened but active sale link remains (disposable DB only).
+    $pdo->prepare("UPDATE orders SET status='approved', delivered_at=NULL WHERE id=?")->execute([$conflictOrderId]);
+    $r = $owner->request('POST', '/api/orders/' . $conflictOrderId . '/deliver', [], $northHeader);
+    expect($r, 409, 'API returns conflict when duplicate sale/order uniqueness constraint is hit');
+    check(($r['json']['code'] ?? '') === 'duplicate_order_sale', 'API returns duplicate_order_sale code');
+    $raw = (string) ($r['raw'] ?? '');
+    check(stripos($raw, 'sqlstate') === false && stripos($raw, 'uq_sales_active_order') === false && stripos($raw, 'integrity constraint') === false, 'conflict response does not expose raw SQL details');
+    // Restore disposable test state.
+    $pdo->prepare("UPDATE orders SET status='delivered', delivered_at=?, sale_id=? WHERE id=?")
+        ->execute([$conflictDeliveredAt, $conflictSaleId, $conflictOrderId]);
+
     // (c) A GCash reference is unique across orders and sales.
     $dupRef = 'GC-PHASE1-DUP-0003';
     $r = $customer->request('POST', '/api/my/orders', $prepaidOrder('gcash', $dupRef));
@@ -2172,6 +2432,7 @@ try {
     expect($r, 401, 'logged-out session is rejected');
 
     check_migration_guard($root, $config);
+    check_migration_010_guard($root, $config);
 } finally {
     if ($managedServer !== null) {
         stop_server($managedServer);

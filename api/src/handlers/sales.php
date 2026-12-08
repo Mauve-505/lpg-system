@@ -304,7 +304,7 @@ function api_sales_void(array $params): void
     $u = require_owner();
     $saleId = (int) $params[0];
     $reason = input_str('reason', 'Void reason', 3, 200, true);
-    $branchId = tx(function () use ($u, $saleId, $reason) {
+    $result = tx(function () use ($u, $saleId, $reason) {
         $s = row('SELECT * FROM sales WHERE id=? FOR UPDATE', [$saleId]);
         if (!$s) {
             fail('Sale not found.', 404, 'not_found');
@@ -327,8 +327,51 @@ function api_sales_void(array $params): void
             movement((int) $s['branch_id'], today(), (int) $it['size_id'], 'void', $saleId, $qty, -$back, -($qty - $back), (int) $u['id'], 'Void: ' . $reason);
         }
         q('UPDATE sales SET is_void=1, voided_at=?, voided_by=?, void_reason=? WHERE id=?', [now_iso(), (int) $u['id'], $reason, $saleId]);
-        return (int) $s['branch_id'];
+
+        $reconciledOrder = null;
+        if ($s['order_id'] !== null) {
+            $orderId = (int) $s['order_id'];
+            $o = row('SELECT * FROM orders WHERE id=? FOR UPDATE', [$orderId]);
+            if ($o && (int) ($o['sale_id'] ?? 0) === $saleId) {
+                $oldStatus = (string) $o['status'];
+                $oldPaymentStatus = (string) ($o['payment_status'] ?? 'unpaid');
+                $nextStatus = $oldStatus === 'delivered' ? 'approved' : $oldStatus;
+                $cashSettled = ($o['payment_method'] ?? 'cash') === 'cash' && $oldPaymentStatus === 'paid';
+                $paymentSql = $cashSettled
+                    ? ", payment_status='unpaid', payment_verified_by=NULL, payment_verified_at=NULL"
+                    : '';
+                $params = $cashSettled
+                    ? [$nextStatus, $orderId]
+                    : [$nextStatus, $orderId];
+                q(
+                    "UPDATE orders SET status=?, sale_id=NULL, delivered_at=NULL, proof_of_delivery=NULL" . $paymentSql . " WHERE id=?",
+                    $params
+                );
+                $reconciledOrder = [
+                    'id' => $orderId,
+                    'old_status' => $oldStatus,
+                    'new_status' => $nextStatus,
+                    'old_payment_status' => $oldPaymentStatus,
+                    'new_payment_status' => $cashSettled ? 'unpaid' : $oldPaymentStatus,
+                ];
+            }
+        }
+
+        return ['branch_id' => (int) $s['branch_id'], 'reconciled_order' => $reconciledOrder];
     });
-    audit($u, 'void', 'sale', $saleId, ['is_void' => 0], ['is_void' => 1, 'reason' => $reason], $branchId);
+    audit($u, 'void', 'sale', $saleId, ['is_void' => 0], ['is_void' => 1, 'reason' => $reason], $result['branch_id']);
+    if ($result['reconciled_order'] !== null) {
+        $ro = $result['reconciled_order'];
+        audit($u, 'reconcile_voided_sale', 'order', $ro['id'], [
+            'status' => $ro['old_status'],
+            'sale_id' => $saleId,
+            'payment_status' => $ro['old_payment_status'],
+        ], [
+            'status' => $ro['new_status'],
+            'sale_id' => null,
+            'payment_status' => $ro['new_payment_status'],
+            'voided_sale_id' => $saleId,
+        ], $result['branch_id']);
+    }
     ok(['ok' => 1, 'voided' => true]);
 }

@@ -244,6 +244,9 @@ CREATE TABLE IF NOT EXISTS sales (
   outside_zone_fee DECIMAL(10,2) NOT NULL DEFAULT 0,
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
   order_id INT NULL,
+  active_order_id INT GENERATED ALWAYS AS (
+    CASE WHEN is_void = 0 AND order_id IS NOT NULL THEN order_id ELSE NULL END
+  ) STORED,
   created_by INT NOT NULL,
   is_void TINYINT(1) NOT NULL DEFAULT 0,
   voided_at DATETIME NULL,
@@ -253,6 +256,7 @@ CREATE TABLE IF NOT EXISTS sales (
   INDEX idx_sales_branch_date (branch_id, sale_date),
   INDEX idx_sales_customer (customer_id),
   INDEX idx_sales_payment_ref (payment_method, payment_reference),
+  UNIQUE KEY uq_sales_active_order (active_order_id),
   CONSTRAINT fk_sales_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE RESTRICT,
   CONSTRAINT fk_sales_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
   CONSTRAINT fk_sales_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
@@ -367,6 +371,7 @@ CREATE TABLE IF NOT EXISTS orders (
   INDEX idx_orders_branch_status (branch_id, status),
   INDEX idx_orders_customer (customer_id, created_at),
   INDEX idx_orders_payment_ref (payment_method, payment_reference),
+  UNIQUE KEY uq_orders_sale_id (sale_id),
   CONSTRAINT fk_orders_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE RESTRICT,
   CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
   CONSTRAINT fk_orders_sale FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL,
@@ -502,6 +507,7 @@ INSERT IGNORE INTO schema_migrations (version) VALUES ('006_operational_hardenin
 INSERT IGNORE INTO schema_migrations (version) VALUES ('007_hygiene');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('008_transfer_receiving');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('009_cod_paid_on_delivery');
+INSERT IGNORE INTO schema_migrations (version) VALUES ('010_sale_order_uniqueness');
 
 -- One lock row per branch+size so SELECT ... FOR UPDATE always finds a row.
 INSERT IGNORE INTO stock_locks (branch_id, size_id)
