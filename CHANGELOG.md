@@ -2,6 +2,42 @@
 
 All notable changes to this project are recorded here.
 
+## Phase 5 — Location-aware ordering and demo-seed repair
+
+### Added
+
+- Address picker now confirms the map pin before saving it: **Use my location**
+  opens a map with **Cancel** and **Use this location**, and only a confirmed
+  pin is stored. Applying the pin also selects the closest service-area city
+  when no city has been chosen yet.
+- New orders pre-fill the delivery address from the customer's saved account
+  address and default the branch to the nearest branch that has a map pin.
+- The branch selector shows the distance to each branch, and **Detect nearest
+  branch** selects the closest one from the current browser location.
+
+### Fixed
+
+- Delivery address fields on the order form were not submitted with the
+  `delivery_*` names, so per-order address edits silently fell back to the
+  customer's account address. The form now saves the entered address.
+- `database/seed.php --demo` could not run: a PHP quoting error meant the file
+  did not parse, the demo sale inserted non-existent `sales.payment_status` /
+  `payment_verified_*` columns, and the demo order omitted the required
+  `orders.order_date`. The seed now runs and can be re-run safely.
+- Demo branches and customers now use real service-area cities/barangays and
+  map pins, and the demo creates a second branch (Jolo) so nearest-branch
+  selection can be demonstrated.
+- The public branch list (`GET /api/branches/public`) did not return branch
+  street/city/postal fields or latitude/longitude, so distance labels and
+  nearest-branch detection could never see a pin. It now returns them, with
+  regression assertions in the API suite.
+
+### Notes
+
+- Nearest-branch detection only considers branches with a pin. Set one with
+  **Branches → Edit branch → Use my location → Use this location**.
+- The demo coordinates are placeholders, not real delivery positions.
+
 ## Phase 4 — COD payment settlement
 
 ### Changed

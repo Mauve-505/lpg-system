@@ -1328,8 +1328,8 @@ export function Shop() {
         ))}
       />
 
-      {modal?.type === 'order' && <OrderForm onClose={() => setModal(null)} />}
-      {modal?.type === 'edit' && <OrderForm order={modal.order} onClose={() => setModal(null)} />}
+      {modal?.type === 'order' && <OrderForm account={acct} onClose={() => setModal(null)} />}
+      {modal?.type === 'edit' && <OrderForm order={modal.order} account={acct} onClose={() => setModal(null)} />}
       {modal?.type === 'cancel' && (
         <ConfirmPost
           title="Cancel this order?"

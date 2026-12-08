@@ -375,52 +375,59 @@ function api_order_deliver(array $params): void
         $outsideFee = money($o['outside_zone_fee'] ?? 0);
         $total = round($subtotal + $deposit + $rushFee + $outsideFee, 2);
 
-        q(
-            'INSERT INTO sales (branch_id, sale_date, customer_id, payment_method, payment_reference,
-                subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee,
-                total_amount, order_id, created_by)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            [
-                (int) $o['branch_id'], $date, (int) $o['customer_id'], $o['payment_method'],
-                $o['payment_reference'] ?? null, $subtotal, $deposit,
-                (int) ($o['is_rush'] ?? 0), $rushFee, (int) ($o['is_outside_zone'] ?? 0), $outsideFee,
-                $total, $orderId, (int) $u['id'],
-            ]
-        );
-        $saleId = (int) db()->lastInsertId();
-        q('UPDATE sales SET sale_no=? WHERE id=?', [doc_no('SALE', $date, $saleId), $saleId]);
-
-        foreach ($items as $it) {
-            $sid = (int) $it['size_id'];
-            $qty = (int) $it['qty'];
-            $back = $empties[$sid] ?? 0;
-            $line = round($qty * (float) $it['unit_price'] + (float) $it['deposit_amount'], 2);
+        try {
             q(
-                'INSERT INTO sale_items (sale_id, size_id, qty, unit_price, empties_received, deposit_amount, line_total)
-                 VALUES (?,?,?,?,?,?,?)',
-                [$saleId, $sid, $qty, $it['unit_price'], $back, $it['deposit_amount'], $line]
+                'INSERT INTO sales (branch_id, sale_date, customer_id, payment_method, payment_reference,
+                    subtotal, deposit_total, is_rush, rush_fee, is_outside_zone, outside_zone_fee,
+                    total_amount, order_id, created_by)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                [
+                    (int) $o['branch_id'], $date, (int) $o['customer_id'], $o['payment_method'],
+                    $o['payment_reference'] ?? null, $subtotal, $deposit,
+                    (int) ($o['is_rush'] ?? 0), $rushFee, (int) ($o['is_outside_zone'] ?? 0), $outsideFee,
+                    $total, $orderId, (int) $u['id'],
+                ]
             );
-            movement((int) $o['branch_id'], $date, $sid, 'sale', $saleId, -$qty, $back, $qty - $back, (int) $u['id'], 'Order ' . ($o['order_no'] ?? $orderId));
-        }
+            $saleId = (int) db()->lastInsertId();
+            q('UPDATE sales SET sale_no=? WHERE id=?', [doc_no('SALE', $date, $saleId), $saleId]);
 
-        // Cash is collected at the doorstep, so delivery settles the payment.
-        // GCash/Maya stay verified by the earlier staff verification step.
-        $deliveredAt = now_iso();
-        $cashSettled = ($o['payment_method'] ?? 'cash') === 'cash';
-        $paymentSql = $cashSettled
-            ? ", payment_status='paid', payment_verified_by=?, payment_verified_at=?"
-            : '';
-        $params = [$saleId, $deliveredAt, $riderId, $proof === '' ? null : $proof];
-        if ($cashSettled) {
-            $params[] = (int) $u['id'];
-            $params[] = $deliveredAt;
+            foreach ($items as $it) {
+                $sid = (int) $it['size_id'];
+                $qty = (int) $it['qty'];
+                $back = $empties[$sid] ?? 0;
+                $line = round($qty * (float) $it['unit_price'] + (float) $it['deposit_amount'], 2);
+                q(
+                    'INSERT INTO sale_items (sale_id, size_id, qty, unit_price, empties_received, deposit_amount, line_total)
+                     VALUES (?,?,?,?,?,?,?)',
+                    [$saleId, $sid, $qty, $it['unit_price'], $back, $it['deposit_amount'], $line]
+                );
+                movement((int) $o['branch_id'], $date, $sid, 'sale', $saleId, -$qty, $back, $qty - $back, (int) $u['id'], 'Order ' . ($o['order_no'] ?? $orderId));
+            }
+
+            // Cash is collected at the doorstep, so delivery settles the payment.
+            // GCash/Maya stay verified by the earlier staff verification step.
+            $deliveredAt = now_iso();
+            $cashSettled = ($o['payment_method'] ?? 'cash') === 'cash';
+            $paymentSql = $cashSettled
+                ? ", payment_status='paid', payment_verified_by=?, payment_verified_at=?"
+                : '';
+            $params = [$saleId, $deliveredAt, $riderId, $proof === '' ? null : $proof];
+            if ($cashSettled) {
+                $params[] = (int) $u['id'];
+                $params[] = $deliveredAt;
+            }
+            $params[] = $orderId;
+            q(
+                "UPDATE orders SET status='delivered', sale_id=?, delivered_at=?, rider_id=COALESCE(?,rider_id),
+                    proof_of_delivery=COALESCE(?,proof_of_delivery)" . $paymentSql . " WHERE id=?",
+                $params
+            );
+        } catch (PDOException $e) {
+            if ($e->getCode() === '23000') {
+                fail('This order is already linked to a sale.', 409, 'duplicate_order_sale');
+            }
+            throw $e;
         }
-        $params[] = $orderId;
-        q(
-            "UPDATE orders SET status='delivered', sale_id=?, delivered_at=?, rider_id=COALESCE(?,rider_id),
-                proof_of_delivery=COALESCE(?,proof_of_delivery)" . $paymentSql . " WHERE id=?",
-            $params
-        );
         return ['sale_id' => $saleId, 'branch_id' => (int) $o['branch_id'], 'total' => $total, 'sale_no' => doc_no('SALE', $date, $saleId)];
     });
 

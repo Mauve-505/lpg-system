@@ -105,7 +105,7 @@ function errorFrom(data, res) {
   })
 }
 
-async function request(path, { method = 'GET', body, retry = true, raw = false } = {}) {
+async function request(path, { method = 'GET', body, retry = true, raw = false, silent = false } = {}) {
   const verb = method.toUpperCase()
   const headers = { Accept: 'application/json' }
   const hasBody = body !== undefined
@@ -129,7 +129,7 @@ async function request(path, { method = 'GET', body, retry = true, raw = false }
 
   if (res.status === 419 && retry) {
     await fetchCsrf(true)
-    return request(path, { method, body, retry: false, raw })
+    return request(path, { method, body, retry: false, raw, silent })
   }
 
   if (raw) {
@@ -147,17 +147,16 @@ async function request(path, { method = 'GET', body, retry = true, raw = false }
     : await res.text().catch(() => '')
 
   if (!res.ok) {
-    handleAuthStatus(res.status, data, path)
+    handleAuthStatus(res.status, data, path, silent)
     throw errorFrom(data, res)
   }
   if (data && typeof data === 'object' && data.csrf_token) csrfToken = data.csrf_token
   return data
 }
 
-function handleAuthStatus(status, data, path = '') {
+function handleAuthStatus(status, data, path = '', silent = false) {
   const body = data && typeof data === 'object' ? data : {}
-  const authAttempt = /^(login|register|logout)$/.test(String(path).replace(/^\/+/, ''))
-  if (status === 401 && !authAttempt) {
+  if (shouldNotifyUnauth(status, path, silent)) {
     csrfToken = null
     hooks.onUnauth()
   }
@@ -166,7 +165,18 @@ function handleAuthStatus(status, data, path = '') {
   }
 }
 
-export const get = path => request(path)
+/**
+ * True when a failed response means the current session expired. login,
+ * register and logout are excluded because they expect 401 on bad credentials,
+ * and an anonymous probe (`silent`) must not report a session that never
+ * existed.
+ */
+export function shouldNotifyUnauth(status, path = '', silent = false) {
+  if (status !== 401 || silent) return false
+  return !/^(login|register|logout)$/.test(String(path).replace(/^\/+/, ''))
+}
+
+export const get = (path, opts) => request(path, opts)
 
 /** GET a paginated endpoint and return the rows plus pagination headers. */
 export async function getPage(path) {

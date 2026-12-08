@@ -210,7 +210,8 @@ function api_change_password(): void
 function api_branches_public(): void
 {
     $rows = rows(
-        'SELECT id, name, code, address, contact_phone, gcash_number, gcash_account_name,
+        'SELECT id, name, code, address, street, barangay, city, province, region, postal_code,
+                latitude, longitude, contact_phone, gcash_number, gcash_account_name,
                 maya_number, maya_account_name, service_area_notes, service_area_cities,
                 operating_hours, rush_fee, outside_zone_fee
          FROM branches WHERE is_active=1 ORDER BY name'

@@ -274,7 +274,9 @@ export default function App() {
     ;(async () => {
       try { await ensureCsrf() } catch { /* the login screen will retry */ }
       try {
-        const user = await get('me')
+        // Anonymous probe: a 401 here just means "not logged in", not an
+        // expired session, so it must not raise the session-expired toast.
+        const user = await get('me', { silent: true })
         if (!live) return
         setMe(user)
         setForced(user.must_change_password === 1)
@@ -387,7 +389,11 @@ export default function App() {
           </Routes>
         </ErrorBoundary>
       )}
-      <div className={'toast' + (note ? ' show' : '') + (note?.err ? ' err' : '')} role="status" aria-live="polite">
+      <div
+        className={'toast' + (note ? ' show' : '') + (note?.err ? ' err' : '')}
+        role={note?.err ? 'alert' : 'status'}
+        aria-live={note?.err ? 'assertive' : 'polite'}
+      >
         {note?.text}
       </div>
     </Ctx.Provider>
