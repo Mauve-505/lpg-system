@@ -28,6 +28,7 @@ Phase 1 commit: `6d1fca9` "Phase 1: business integrity fixes and review hardenin
 - `php -l database/seed.php` => No syntax errors.
 - `php tests/run.php` => **626 passed, 0 failed** ("All API tests passed").
 - Test DB: `lpg_test` from `tests/config.test.php` (name contains `test`; runner drops/recreates). No production/real business DB touched.
+- Demo seed runtime smoke test: attempted against a disposable temp DB (`lpg_demo_test`, name contains `test`) but local MySQL service crashed during schema import on this machine; temp config was removed. Seed was syntax-checked and aligned to schema; runtime smoke should be rerun on the demo machine (safe: use a fresh local/demo DB only).
 
 ## Security / integrity controls (verified by code + tests)
 - Session auth + DB re-read on every request; inactive users/branches invalidated.
