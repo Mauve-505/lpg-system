@@ -347,7 +347,7 @@ stock, active staff, or is the last active branch.
 | GET | `/api/transfers/{id}` | Detail. |
 | POST | `/api/transfers/{id}/approve` | Requested → approved. |
 | POST | `/api/transfers/{id}/ship` | Approved → in_transit; deducts source stock. |
-| POST | `/api/transfers/{id}/receive` | In_transit → received; adds actual received quantities to destination stock and records shortages. |
+| POST | `/api/transfers/{id}/receive` | In_transit → received; requires an explicit actual count for every shipped size (`items`); adds them to destination stock and records shortages. Repeats are idempotent. |
 | POST | `/api/transfers/{id}/cancel` | Requested/approved, or in_transit by source-branch staff; in-transit cancellation restores source stock. |
 
 ```json
@@ -360,8 +360,10 @@ stock, active staff, or is the last active branch.
 }
 ```
 
-Receiving may omit `items` to accept all shipped quantities, or supply actual
-counts (with `full`/`empties` aliases accepted) and an optional note:
+Receiving requires an actual count for every shipped size (`items`); an
+omitted or partial list is rejected so a shortage can never be recorded as a
+full receipt. `received_full` and `received_empty` are mandatory, and an
+optional note can explain a shortage:
 
 ```json
 {
@@ -370,9 +372,11 @@ counts (with `full`/`empties` aliases accepted) and an optional note:
 }
 ```
 
-Received quantities cannot exceed shipped quantities (HTTP 422
-`validation_error`). The response exposes `shortage_full`, `shortage_empty`,
-`shortage_note` and per-item `received_full` / `received_empty`.
+Received quantities cannot exceed shipped quantities and must be whole,
+non-negative numbers (HTTP 422 `validation_error`). A transfer that is already
+received returns 200 without changing anything. The response exposes
+`shortage_full`, `shortage_empty`, `shortage_note` and per-item
+`received_full` / `received_empty`.
 
 ### Reports
 | Method | Path | Notes |
