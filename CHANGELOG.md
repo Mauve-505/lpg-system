@@ -2,6 +2,27 @@
 
 All notable changes to this project are recorded here.
 
+## Database audit for Information Management defense
+
+### Added
+
+- `tests/persistence.php`: 109 checks that drive the HTTP API and then query
+  MySQL directly to prove each operation was persisted (users, branches,
+  products/prices, inventory, transfers, sales/voids, orders/payment
+  verification/delivery, password reset, deactivation, cancels, audit trail)
+  plus integrity invariants (0 orphans across all 54 foreign keys, no duplicate
+  active sale per order, no negative stock).
+- `docs/database-audit/`: `DATABASE_AUDIT.md`, `BUSINESS_ENTITIES.md`,
+  `DATABASE_VERIFICATION.sql` (34 ready-to-run phpMyAdmin/Workbench queries) and
+  `DEFENSE_CHECKLIST.md` (live demo steps with the SQL that proves each one).
+
+### Notes
+
+- No persistence defects were found and no schema change was needed. Documented
+  recommendations: add an FK on `sales.order_id` in a future migration, and
+  eventually retire the legacy `orders.size_id`/`orders.qty` and `payments`
+  table.
+
 ## Phase 5 — Location-aware ordering and demo-seed repair
 
 ### Added
