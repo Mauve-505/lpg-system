@@ -525,7 +525,9 @@ try {
         'SELECT status, shipped_at FROM stock_transfers WHERE id=?', [$tid],
         fn($row) => $row && $row['status'] === 'in_transit' && $row['shipped_at'] !== null);
 
-    expect($owner->request('POST', '/api/transfers/' . $tid . '/receive', null, ['X-Branch-Id: ' . $bid]), 200, 'destination branch receives the transfer');
+    expect($owner->request('POST', '/api/transfers/' . $tid . '/receive', [
+        'items' => [['size_id' => $size1, 'received_full' => 2, 'received_empty' => 0]],
+    ], ['X-Branch-Id: ' . $bid]), 200, 'destination branch receives the transfer');
     db_check($pdo, 'receiving persisted (received + received_at)',
         'SELECT status, received_at FROM stock_transfers WHERE id=?', [$tid],
         fn($row) => $row && $row['status'] === 'received' && $row['received_at'] !== null);
@@ -741,7 +743,178 @@ try {
     expect((new ApiClient($base, 'disabled'))->login($customerUser, 'Customer123!'), 401, 'a disabled customer cannot authenticate');
 
     /* --------------------------------------------------------------------- */
-    section('9. Referential integrity and invariants');
+    section('9. Transfer receiving: actual quantities, shortages and validation');
+    /* --------------------------------------------------------------------- */
+
+    $size2 = (int) array_keys($sizes)[1];
+    // Give the source branch enough stock for the receiving scenarios.
+    expect($owner->request('POST', '/api/adjustments', [
+        'size_id' => $size1, 'reason' => 'Opening count', 'full' => 10, 'empty' => 5,
+    ], $mainHeader), 201, 'source branch stocked for receiving tests');
+    expect($owner->request('POST', '/api/adjustments', [
+        'size_id' => $size2, 'reason' => 'Opening count', 'full' => 2,
+    ], $mainHeader), 201, 'second size stocked for receiving tests');
+
+    $newShippedTransfer = function (array $items) use ($owner, $mainId, $bid): int {
+        $r = $owner->request('POST', '/api/transfers', [
+            'from_branch_id' => $mainId,
+            'to_branch_id' => $bid,
+            'idempotency_key' => 'recv-' . bin2hex(random_bytes(4)),
+            'items' => $items,
+        ]);
+        expect($r, 201, 'transfer created for the receiving test');
+        $transferId = (int) ($r['json']['id'] ?? 0);
+        expect($owner->request('POST', '/api/transfers/' . $transferId . '/approve'), 200, 'transfer approved for the receiving test');
+        expect($owner->request('POST', '/api/transfers/' . $transferId . '/ship', null, ['X-Branch-Id: ' . $mainId]), 200, 'transfer shipped for the receiving test');
+        return $transferId;
+    };
+    $destHeader = ['X-Branch-Id: ' . $bid];
+
+    // --- Exact receipt -------------------------------------------------------
+    $t1 = $newShippedTransfer([['size_id' => $size1, 'qty_full' => 1, 'qty_empty' => 1]]);
+    $r = $owner->request('POST', '/api/transfers/' . $t1 . '/receive', [
+        'items' => [['size_id' => $size1, 'received_full' => 1, 'received_empty' => 1]],
+    ], $destHeader);
+    expect($r, 200, 'exact receipt succeeds');
+    db_check($pdo, 'exact receipt stored per size', 'SELECT received_full, received_empty FROM stock_transfer_items WHERE transfer_id=?', [$t1],
+        fn($row) => $row && (int) $row['received_full'] === 1 && (int) $row['received_empty'] === 1);
+    db_check($pdo, 'exact receipt records no shortage note', 'SELECT shortage_note FROM stock_transfers WHERE id=?', [$t1],
+        fn($v) => $v === null);
+    db_check($pdo, 'exact receipt posts the destination ledger', "SELECT COALESCE(SUM(full_change),0) FROM stock_movements WHERE ref_type='transfer' AND ref_id=? AND branch_id=?", [$t1, $bid],
+        fn($v) => (int) $v === 1);
+    db_check($pdo, 'exact receipt writes one audit event', "SELECT COUNT(*) FROM audit_log WHERE entity='transfer' AND entity_id=? AND action='receive'", [(string) $t1],
+        fn($n) => (int) $n === 1);
+
+    // --- Duplicate submission / already received ----------------------------
+    $movesBefore = (int) db_scalar($pdo, "SELECT COUNT(*) FROM stock_movements WHERE ref_type='transfer' AND ref_id=?", [$t1]);
+    $r = $owner->request('POST', '/api/transfers/' . $t1 . '/receive', [
+        'items' => [['size_id' => $size1, 'received_full' => 1, 'received_empty' => 1]],
+    ], $destHeader);
+    expect($r, 200, 'repeating the same receipt is idempotent');
+    db_check($pdo, 'duplicate submission posts no extra ledger rows', "SELECT COUNT(*) FROM stock_movements WHERE ref_type='transfer' AND ref_id=?", [$t1],
+        fn($n) => (int) $n === $movesBefore);
+    db_check($pdo, 'duplicate submission writes no extra audit event', "SELECT COUNT(*) FROM audit_log WHERE entity='transfer' AND entity_id=? AND action='receive'", [(string) $t1],
+        fn($n) => (int) $n === 1);
+    expect($owner->request('POST', '/api/transfers/' . $t1 . '/receive', null, $destHeader), 200, 'receiving an already-received transfer without a body is idempotent');
+
+    // --- Multiple sizes, full and empty shortages ----------------------------
+    $t2 = $newShippedTransfer([
+        ['size_id' => $size1, 'qty_full' => 1, 'qty_empty' => 2],
+        ['size_id' => $size2, 'qty_full' => 1, 'qty_empty' => 0],
+    ]);
+    $r = $owner->request('POST', '/api/transfers/' . $t2 . '/receive', [
+        'items' => [
+            ['size_id' => $size1, 'received_full' => 0, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ],
+    ], $destHeader);
+    expect($r, 200, 'partial receipt with shortages succeeds');
+    db_check($pdo, 'shortage counts stored for the full shortage', 'SELECT received_full, received_empty FROM stock_transfer_items WHERE transfer_id=? AND size_id=?', [$t2, $size1],
+        fn($row) => $row && (int) $row['received_full'] === 0 && (int) $row['received_empty'] === 0);
+    db_check($pdo, 'multiple-size transfer keeps the exact size intact', 'SELECT received_full, received_empty FROM stock_transfer_items WHERE transfer_id=? AND size_id=?', [$t2, $size2],
+        fn($row) => $row && (int) $row['received_full'] === 1 && (int) $row['received_empty'] === 0);
+    db_check($pdo, 'a shortage note is persisted', 'SELECT shortage_note FROM stock_transfers WHERE id=?', [$t2],
+        fn($v) => is_string($v) && strpos($v, 'Short') === 0);
+    db_check($pdo, 'ledger records only the actual quantity', "SELECT COALESCE(SUM(full_change),0) FROM stock_movements WHERE ref_type='transfer' AND ref_id=? AND branch_id=? AND size_id=?", [$t2, $bid, $size1],
+        fn($v) => (int) $v === 0);
+    db_check($pdo, 'shortage is kept in the audit event', "SELECT new_values FROM audit_log WHERE entity='transfer' AND entity_id=? AND action='receive'", [(string) $t2],
+        fn($v) => is_string($v) && strpos($v, 'shortages') !== false);
+
+    // --- Validation failures must not change stock or state -----------------
+    $t3 = $newShippedTransfer([
+        ['size_id' => $size1, 'qty_full' => 1, 'qty_empty' => 0],
+        ['size_id' => $size2, 'qty_full' => 1, 'qty_empty' => 0],
+    ]);
+    $stockBefore = (int) db_scalar($pdo, "SELECT COALESCE(SUM(full_change),0) FROM stock_movements WHERE branch_id=?", [$bid]);
+    $invalid = [
+        ['missing quantity line', ['items' => [['size_id' => $size1, 'received_full' => 1, 'received_empty' => 0]]]],
+        ['duplicate size entry', ['items' => [
+            ['size_id' => $size1, 'received_full' => 1, 'received_empty' => 0],
+            ['size_id' => $size1, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['over-receipt', ['items' => [
+            ['size_id' => $size1, 'received_full' => 2, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['negative quantity', ['items' => [
+            ['size_id' => $size1, 'received_full' => -1, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['fractional quantity', ['items' => [
+            ['size_id' => $size1, 'received_full' => 1.5, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['missing received field', ['items' => [
+            ['size_id' => $size1, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['unknown size', ['items' => [
+            ['size_id' => 999999, 'received_full' => 1, 'received_empty' => 0],
+        ]]],
+        ['malformed items', ['items' => 'not-a-list']],
+        ['missing items entirely', []],
+    ];
+    foreach ($invalid as [$label, $body]) {
+        $r = $owner->request('POST', '/api/transfers/' . $t3 . '/receive', $body ?: null, $destHeader);
+        expect($r, 422, $label . ' is rejected');
+        check(($r['json']['code'] ?? '') === 'validation_error', $label . ' returns validation_error');
+    }
+    db_check($pdo, 'failed receipts leave the transfer in transit', 'SELECT status FROM stock_transfers WHERE id=?', [$t3],
+        fn($v) => $v === 'in_transit');
+    db_check($pdo, 'failed receipts store nothing on the items', 'SELECT COUNT(*) FROM stock_transfer_items WHERE transfer_id=? AND (received_full IS NOT NULL OR received_empty IS NOT NULL)', [$t3],
+        fn($n) => (int) $n === 0);
+    db_check($pdo, 'failed receipts leave stock unchanged', "SELECT COALESCE(SUM(full_change),0) FROM stock_movements WHERE branch_id=?", [$bid],
+        fn($v) => (int) $v === $stockBefore);
+    db_check($pdo, 'failed receipts post no destination ledger rows', "SELECT COUNT(*) FROM stock_movements WHERE ref_type='transfer' AND ref_id=? AND branch_id=?", [$t3, $bid],
+        fn($n) => (int) $n === 0);
+
+    // Finish the transfer cleanly so it does not stay in transit.
+    $r = $owner->request('POST', '/api/transfers/' . $t3 . '/receive', [
+        'items' => [
+            ['size_id' => $size1, 'received_full' => 1, 'received_empty' => 0],
+            ['size_id' => $size2, 'received_full' => 1, 'received_empty' => 0],
+        ],
+    ], $destHeader);
+    expect($r, 200, 'the transfer can still be received after failed attempts');
+
+    /* --------------------------------------------------------------------- */
+    section('10. Audit reliability: spool and replay when the audit insert fails');
+    /* --------------------------------------------------------------------- */
+
+    $spoolFile = $root . '/api/logs/audit-spool.jsonl';
+    @unlink($spoolFile);
+    $pdo->exec('RENAME TABLE audit_log TO audit_log_offline');
+    try {
+        $r = $owner->request('POST', '/api/sizes', ['label' => 'Spool 5kg', 'price' => 100]);
+        expect($r, 201, 'the business operation succeeds even when the audit insert fails');
+        $spoolSizeId = (int) ($r['json']['id'] ?? 0);
+        db_check($pdo, 'the business row was committed', 'SELECT label FROM cylinder_sizes WHERE id=?', [$spoolSizeId],
+            fn($v) => $v === 'Spool 5kg');
+        check(is_file($spoolFile) && filesize($spoolFile) > 0, 'the failed audit event was spooled to disk',
+            'spool file: ' . (is_file($spoolFile) ? filesize($spoolFile) . ' bytes' : 'missing'));
+        $spooled = is_file($spoolFile) ? (string) file_get_contents($spoolFile) : '';
+        check(strpos($spooled, '"entity":"size"') !== false, 'the spooled event keeps its entity name');
+    } finally {
+        $pdo->exec('RENAME TABLE audit_log_offline TO audit_log');
+    }
+
+    $configFile = (string) (getenv('LPG_CONFIG_FILE') ?: $root . '/tests/config.test.php');
+    putenv('LPG_CONFIG_FILE=' . $configFile);
+    $output = [];
+    $code = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/api/audit-replay.php') . ' 2>&1', $output, $code);
+    check($code === 0, 'the replay tool finishes cleanly', implode(' | ', $output));
+    db_check($pdo, 'the replayed event is now in audit_log', "SELECT COUNT(*) FROM audit_log WHERE entity='size' AND entity_id=? AND action='create'", [(string) $spoolSizeId],
+        fn($n) => (int) $n === 1);
+    clearstatcache(true, $spoolFile);
+    check(!is_file($spoolFile) || filesize($spoolFile) === 0, 'the spool is empty after a successful replay');
+    $output = [];
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/api/audit-replay.php') . ' 2>&1', $output, $code);
+    db_check($pdo, 'a second replay does not duplicate the event', "SELECT COUNT(*) FROM audit_log WHERE entity='size' AND entity_id=? AND action='create'", [(string) $spoolSizeId],
+        fn($n) => (int) $n === 1);
+
+    /* --------------------------------------------------------------------- */
+    section('11. Referential integrity and invariants');
     /* --------------------------------------------------------------------- */
 
     // Generic orphan check: every FK in the schema must have zero dangling rows.
@@ -780,6 +953,165 @@ try {
     db_check($pdo, 'stock ledger has no negative full-cylinder balance in the audited branches',
         "SELECT COUNT(*) FROM (SELECT branch_id, size_id FROM stock_movements GROUP BY branch_id, size_id HAVING SUM(full_change)<0) x",
         [], fn($n) => (int) $n === 0);
+
+    /* --------------------------------------------------------------------- */
+    section('12. sales.order_id foreign key and migration 011');
+    /* --------------------------------------------------------------------- */
+
+    db_check($pdo, 'the sales.order_id foreign key exists',
+        "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='sales' AND COLUMN_NAME='order_id' AND REFERENCED_TABLE_NAME='orders'",
+        [], fn($n) => (int) $n === 1);
+
+    $linkedSale = (int) db_scalar($pdo, 'SELECT id FROM sales WHERE order_id IS NOT NULL ORDER BY id LIMIT 1');
+    $linkedOrder = (int) db_scalar($pdo, 'SELECT order_id FROM sales WHERE id=?', [$linkedSale]);
+    $fkRejected = false;
+    try {
+        $pdo->prepare('UPDATE sales SET order_id=999999 WHERE id=?')->execute([$linkedSale]);
+    } catch (PDOException $e) {
+        $fkRejected = strpos((string) $e->getCode(), '23') === 0;
+    }
+    check($fkRejected, 'an invalid order reference is rejected by the foreign key');
+    db_check($pdo, 'the rejected update changed nothing', 'SELECT order_id FROM sales WHERE id=?', [$linkedSale],
+        fn($v) => (int) $v === $linkedOrder);
+
+    $pdo->prepare('UPDATE sales SET order_id=NULL WHERE id=?')->execute([$linkedSale]);
+    db_check($pdo, 'the relationship may be null (walk-in sales)', 'SELECT order_id FROM sales WHERE id=?', [$linkedSale],
+        fn($v) => $v === null);
+    $pdo->prepare('UPDATE sales SET order_id=? WHERE id=?')->execute([$linkedOrder, $linkedSale]);
+    db_check($pdo, 'a valid order reference can be set again', 'SELECT order_id FROM sales WHERE id=?', [$linkedSale],
+        fn($v) => (int) $v === $linkedOrder);
+
+    $anyCustomer = (int) db_scalar($pdo, 'SELECT id FROM customers ORDER BY id LIMIT 1');
+    $ownerId = (int) db_scalar($pdo, "SELECT id FROM users WHERE role='owner' LIMIT 1");
+    $pdo->prepare('INSERT INTO orders (branch_id, customer_id, order_date) VALUES (?,?,CURDATE())')
+        ->execute([$mainId, $anyCustomer]);
+    $fkOrder = (int) $pdo->lastInsertId();
+    $pdo->prepare('INSERT INTO sales (branch_id, sale_date, order_id, created_by) VALUES (?,CURDATE(),?,?)')
+        ->execute([$mainId, $fkOrder, $ownerId]);
+    $fkSale = (int) $pdo->lastInsertId();
+    $pdo->prepare('DELETE FROM orders WHERE id=?')->execute([$fkOrder]);
+    db_check($pdo, 'deleting the order sets the sale link to NULL', 'SELECT order_id FROM sales WHERE id=?', [$fkSale],
+        fn($v) => $v === null);
+    $pdo->prepare('DELETE FROM sales WHERE id=?')->execute([$fkSale]);
+
+    // Migration 011 on a database that predates it, then its rollback.
+    $migDb = 'lpg_mig011_test';
+    $serverDsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $db['host'], (int) $db['port']);
+    $migServer = new PDO($serverDsn, (string) $db['user'], (string) $db['pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $migConfig = $config;
+    $migConfig['db']['name'] = $migDb;
+    $tmpCfg = tempnam(sys_get_temp_dir(), 'lpg_011_cfg_');
+    file_put_contents($tmpCfg, "<?php\nreturn " . var_export($migConfig, true) . ";\n");
+    try {
+        $migServer->exec('DROP DATABASE IF EXISTS `' . $migDb . '`');
+        $migServer->exec('CREATE DATABASE `' . $migDb . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+        $migPdo = new PDO($serverDsn . ';dbname=' . $migDb, (string) $db['user'], (string) $db['pass'], [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::MYSQL_ATTR_MULTI_STATEMENTS => true,
+        ]);
+        $migPdo->exec((string) preg_replace('/\blpg_db\b/', $migDb, (string) file_get_contents($root . '/database/schema.sql')));
+        // Simulate an installation created before migration 011 existed.
+        $migPdo->exec('ALTER TABLE sales DROP FOREIGN KEY fk_sales_order, DROP INDEX idx_sales_order');
+        $migPdo->exec("DELETE FROM schema_migrations WHERE version='011_sales_order_fk'");
+
+        putenv('LPG_CONFIG_FILE=' . $tmpCfg);
+        $out = [];
+        $code = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/database/migrate.php') . ' --no-backup 2>&1', $out, $code);
+        check($code === 0, 'migration 011 runs on a pre-011 database', implode(' | ', $out));
+        db_check($migPdo, 'migration 011 adds the foreign key',
+            "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME='sales' AND COLUMN_NAME='order_id' AND REFERENCED_TABLE_NAME='orders'",
+            [$migDb], fn($n) => (int) $n === 1);
+
+        $migPdo->exec((string) file_get_contents($root . '/database/migrations/011_sales_order_fk_down.sql'));
+        db_check($migPdo, 'the down migration removes the foreign key',
+            "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME='sales' AND COLUMN_NAME='order_id' AND REFERENCED_TABLE_NAME='orders'",
+            [$migDb], fn($n) => (int) $n === 0);
+    } finally {
+        $migServer->exec('DROP DATABASE IF EXISTS `' . $migDb . '`');
+        @unlink($tmpCfg);
+        putenv('LPG_CONFIG_FILE=' . $configFile);
+    }
+
+    /* --------------------------------------------------------------------- */
+    section('13. Preview server exposure (tests/router.php)');
+    /* --------------------------------------------------------------------- */
+
+    $probe = new ApiClient($base, 'probe');
+    expect($probe->request('GET', '/tests/config.test.php', null, [], false), 403, 'the preview server does not expose tests/');
+    expect($probe->request('GET', '/.git/config', null, [], false), 403, 'the preview server does not expose dotfiles');
+    expect($probe->request('GET', '/database/schema.sql', null, [], false), 403, 'the preview server does not expose database files');
+    expect($probe->request('GET', '/docs/setup.md', null, [], false), 403, 'the preview server does not expose docs');
+    expect($probe->request('GET', '/index.html', null, [], false), 200, 'the preview server still serves the SPA');
+    expect($probe->request('GET', '/api/health', null, [], false), 200, 'the preview server still routes the API');
+
+    /* --------------------------------------------------------------------- */
+    section('14. Proof-of-delivery photo: upload, view, authorization and safety');
+    /* --------------------------------------------------------------------- */
+
+    db_check($pdo, 'migration 012 recorded', "SELECT COUNT(*) FROM schema_migrations WHERE version='012_order_proof_image'", [],
+        fn($n) => (int) $n === 1);
+    db_check($pdo, 'orders.proof_image column exists',
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='orders' AND COLUMN_NAME='proof_image'",
+        [], fn($n) => (int) $n === 1);
+
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+    $gif = base64_decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
+    $proofDir = $root . '/api/storage/proofs';
+
+    $r = $owner->request('POST', '/api/orders/' . $orderId . '/proof', [
+        'image' => 'data:image/png;base64,' . base64_encode($png),
+    ], $mainHeader);
+    expect($r, 201, 'owner uploads a proof photo');
+    $proofName = (string) db_scalar($pdo, 'SELECT proof_image FROM orders WHERE id=?', [$orderId]);
+    check(preg_match('/^order-' . $orderId . '-[a-f0-9]{16}\.png$/', $proofName) === 1, 'proof filename is generated and stored on the order', $proofName);
+    check(is_file($proofDir . '/' . $proofName), 'proof file was written to the private storage directory');
+
+    db_check($pdo, 'proof upload is recorded in the audit log',
+        "SELECT COUNT(*) FROM audit_log WHERE entity='order' AND entity_id=? AND action='upload_proof'", [(string) $orderId],
+        fn($n) => (int) $n === 1);
+
+    $r = $owner->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false);
+    expect($r, 200, 'owner can view the proof photo');
+    check(strlen((string) $r['body']) === strlen($png) && substr((string) $r['body'], 0, 4) === "\x89PNG", 'the served bytes are the uploaded PNG');
+
+    expect((new ApiClient($base, 'anonproof'))->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 401, 'anonymous access to a proof photo is refused');
+
+    // The owning customer may view it; another customer may not.
+    $pdo->prepare('UPDATE customers SET is_active=1 WHERE id=?')->execute([$customerId]);
+    $pdo->prepare('UPDATE users SET is_active=1 WHERE customer_id=?')->execute([$customerId]);
+    $ownCustomer = new ApiClient($base, 'owncustomer');
+    expect($ownCustomer->login($customerUser, 'Customer123!'), 200, 'the owning customer can log in again');
+    expect($ownCustomer->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 200, 'the owning customer can view the proof photo');
+
+    $otherUser = 'auditcustomer2';
+    $r = (new ApiClient($base, 'signup2'))->request('POST', '/api/register', [
+        'first_name' => 'Other', 'last_name' => 'Customer', 'username' => $otherUser,
+        'contact' => '09170000013', 'street' => '3 Audit Street', 'barangay' => 'Baliwasan',
+        'city' => 'Zamboanga City', 'password' => 'Customer456!',
+    ]);
+    expect($r, 201, 'a second customer registers');
+    $otherCustomer = new ApiClient($base, 'othercustomer');
+    expect($otherCustomer->login($otherUser, 'Customer456!'), 200, 'the second customer logs in');
+    $r = $otherCustomer->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false);
+    expect($r, 403, 'another customer cannot view the proof photo');
+    check(($r['json']['code'] ?? '') === 'branch_forbidden', 'cross-customer proof access returns branch_forbidden');
+
+    // Validation.
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => 'not-base64!!'], $mainHeader), 422, 'invalid base64 is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode('hello world')], $mainHeader), 422, 'a non-image is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode($gif)], $mainHeader), 422, 'an unsupported image type (GIF) is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode(str_repeat('A', 524289))], $mainHeader), 422, 'an oversized image is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', [], $mainHeader), 422, 'a missing image is rejected');
+
+    // A stored path that is not a generated filename must never be served.
+    $pdo->prepare("UPDATE orders SET proof_image='../config.php' WHERE id=?")->execute([$orderId]);
+    expect($owner->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 404, 'a tampered proof path is refused');
+    $pdo->prepare('UPDATE orders SET proof_image=? WHERE id=?')->execute([$proofName, $orderId]);
+
+    // Clean up the uploaded file.
+    @unlink($proofDir . '/' . $proofName);
+    $pdo->prepare('UPDATE orders SET proof_image=NULL WHERE id=?')->execute([$orderId]);
 } finally {
     stop_server($server);
 }

@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS sales (
   INDEX idx_sales_branch_date (branch_id, sale_date),
   INDEX idx_sales_customer (customer_id),
   INDEX idx_sales_payment_ref (payment_method, payment_reference),
+  INDEX idx_sales_order (order_id),
   UNIQUE KEY uq_sales_active_order (active_order_id),
   CONSTRAINT fk_sales_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE RESTRICT,
   CONSTRAINT fk_sales_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
@@ -363,6 +364,7 @@ CREATE TABLE IF NOT EXISTS orders (
   sale_id INT NULL,
   rider_id INT NULL,
   proof_of_delivery VARCHAR(255) NULL,
+  proof_image VARCHAR(255) NULL,
   delivered_at DATETIME NULL,
   created_by INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -381,6 +383,11 @@ CREATE TABLE IF NOT EXISTS orders (
   CONSTRAINT fk_orders_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_orders_payment_verifier FOREIGN KEY (payment_verified_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- orders is created after sales (sales.order_id -> orders.id), so this
+-- reverse-direction foreign key is added once both tables exist.
+ALTER TABLE sales
+  ADD CONSTRAINT fk_sales_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS order_items (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -510,6 +517,8 @@ INSERT IGNORE INTO schema_migrations (version) VALUES ('007_hygiene');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('008_transfer_receiving');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('009_cod_paid_on_delivery');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('010_sale_order_uniqueness');
+INSERT IGNORE INTO schema_migrations (version) VALUES ('011_sales_order_fk');
+INSERT IGNORE INTO schema_migrations (version) VALUES ('012_order_proof_image');
 
 -- One lock row per branch+size so SELECT ... FOR UPDATE always finds a row.
 INSERT IGNORE INTO stock_locks (branch_id, size_id)

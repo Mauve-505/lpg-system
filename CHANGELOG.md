@@ -2,6 +2,47 @@
 
 All notable changes to this project are recorded here.
 
+## Proof-of-delivery photos
+
+### Added
+
+- Riders, staff and owners can attach a photo as delivery proof
+  (`POST /api/orders/{id}/proof`, JPEG/PNG/WebP, max 512 KB). Images are
+  validated by real content type and dimensions, stored with random names under
+  `api/storage/proofs` (never web-served), and streamed only through the
+  authorised `GET /api/orders/{id}/proof` endpoint (branch members or the
+  customer who owns the order).
+- The deliver dialog offers a file picker with a preview, and orders with a
+  photo show a "Proof photo" link.
+- Migration `012_order_proof_image` adds `orders.proof_image` (with rollback).
+
+## Full-stack audit remediation
+
+### Fixed
+
+- **Transfer receiving** now requires the actual full and empty quantities for
+  every shipped size. The receive dialog shows dispatched vs received counts,
+  live shortages, an optional shortage note and a mandatory confirmation. The
+  API rejects missing lines, duplicates, unknown sizes, negative, fractional or
+  over-shipped quantities and malformed bodies, and records shortages and audit
+  events consistently. Idempotent retries no longer duplicate audit events.
+- **`npm test`** is portable: `FRONTEND/scripts/run-tests.mjs` discovers the test
+  files instead of relying on shell or Node glob expansion.
+- **Audit logging** failures are no longer lossy: the event is spooled to disk
+  and can be replayed with `php api/audit-replay.php`.
+- **`sales.order_id`** now has a foreign key to `orders(id)` (migration 011,
+  with preflight and rollback).
+- **Preview server**: `tests/router.php` now enforces the same path protections
+  as `.htaccess` (no dotfiles, source folders, dumps, tests or docs).
+- **Transfer UI** shows received totals and the recorded shortage note.
+
+### Added
+
+- `tests/persistence.php`: database persistence, receiving, audit-reliability,
+  foreign-key/migration and preview-server regression tests.
+- `api/audit-replay.php`, `database/migrations/011_sales_order_fk.sql` (+ down),
+  `FRONTEND/scripts/run-tests.mjs`, `docs/audit/FULL-STACK-AUDIT.md`.
+
 ## Database audit for Information Management defense
 
 ### Added

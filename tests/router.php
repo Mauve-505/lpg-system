@@ -20,6 +20,17 @@ if ($uri === '/api' || strpos($uri, '/api/') === 0) {
     return true;
 }
 
+// Mirror the .htaccess protection policy so the preview server never exposes
+// dotfiles, source folders, database dumps, tests or docs either.
+if (preg_match('#(^|/)\\.#', $uri)
+    || preg_match('#^/(FRONTEND|node_modules|database|legacy|tests|docs)(/|$)#i', $uri)
+    || preg_match('#\\.(sql|log|md|env|ini|bak|dump)$#i', $uri)) {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Forbidden\n";
+    return true;
+}
+
 $candidate = realpath($root . $uri);
 if ($uri !== '/' && $candidate !== false && strpos($candidate, $root) === 0 && is_file($candidate)) {
     return false; // let the built-in server stream the static file

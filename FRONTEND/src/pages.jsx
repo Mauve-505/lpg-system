@@ -8,7 +8,7 @@ import {
 import {
   AdjustForm, AssignRiderForm, BranchAdminForm, BranchForm, BranchTeamModal, ConfirmDelete,
   ConfirmPost, CustomerForm, DeliverForm, DeliveryForm, OrderForm, PaymentDecisionForm, PriceForm,
-  ReasonPostForm, ReceiptModal, ResetPasswordForm, SaleForm, SizeForm, TeamMemberForm,
+  ReasonPostForm, ReceiptModal, ReceiveTransferForm, ResetPasswordForm, SaleForm, SizeForm, TeamMemberForm,
   TransferForm, UserForm, useVoid,
 } from './forms'
 
@@ -250,6 +250,7 @@ export function Orders() {
               {Number(o.is_outside_zone) === 1 ? <small className="sub">Outside delivery zone · +{peso(o.outside_zone_fee)}</small> : null}
               {o.delivery_address ? <small className="sub">{o.delivery_address}</small> : null}
               <MapLink lat={o.delivery_latitude} lng={o.delivery_longitude} title={'Delivery location · ' + o.customer} />
+              {o.proof_image_url ? <small className="sub"><a href={o.proof_image_url} target="_blank" rel="noreferrer">Proof photo</a></small> : null}
             </td>
             <td className="r">{peso(o.total_amount)}</td>
             <td>{dateFmt(o.requested_date)}{o.time_slot ? <small className="sub">{o.time_slot}</small> : null}</td>
@@ -674,11 +675,22 @@ export function Transfers() {
             <td className="mono">{t.transfer_no}</td>
             <td>{t.from_branch}</td>
             <td>{t.to_branch}</td>
-            <td className="wrap">{itemsSummary(t.items, 'transfer')}</td>
+            <td className="wrap">
+              {itemsSummary(t.items, 'transfer')}
+              {t.status === 'received' ? (
+                <small className="sub">
+                  Received: {t.items.reduce((n, it) => n + Number(it.received_full ?? 0), 0)} full /{' '}
+                  {t.items.reduce((n, it) => n + Number(it.received_empty ?? 0), 0)} empty
+                </small>
+              ) : null}
+            </td>
             <td className="r">{num(t.total_full)}</td>
             <td className="r">{num(t.total_empty)}</td>
             <td>{t.requested_by}<small className="sub">{dtFmt(t.requested_at)}</small></td>
-            <td><Badge t={t.status} /></td>
+            <td>
+              <Badge t={t.status} />
+              {t.shortage_note ? <small className="sub">{t.shortage_note}</small> : null}
+            </td>
             <Acts>
               {t.status === 'requested' && isSource(t) && (
                 <button className="sm link-ac" onClick={() => setModal({ type: 'approve', transfer: t })}>Approve</button>
@@ -718,13 +730,7 @@ export function Transfers() {
         />
       )}
       {modal?.type === 'receive' && (
-        <ConfirmPost
-          title={'Receive ' + modal.transfer.transfer_no + '?'}
-          text="This adds the listed cylinders to the receiving branch. Confirm the physical count first."
-          submit="Receive transfer"
-          path={`transfers/${modal.transfer.id}/receive`}
-          onClose={() => setModal(null)}
-        />
+        <ReceiveTransferForm transfer={modal.transfer} onClose={() => setModal(null)} />
       )}
       {modal?.type === 'cancel' && (
         <ReasonPostForm

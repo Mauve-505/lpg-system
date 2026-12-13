@@ -105,6 +105,8 @@ $routes = [
 
     ['GET', '#^orders$#', 'api_orders_list'],
     ['GET', '#^orders/(\d+)$#', 'api_order_show'],
+    ['POST', '#^orders/(\d+)/proof$#', 'api_order_proof_upload'],
+    ['GET', '#^orders/(\d+)/proof$#', 'api_order_proof_show'],
     ['POST', '#^orders/(\d+)/approve$#', 'api_order_approve'],
     ['POST', '#^orders/(\d+)/verify-payment$#', 'api_order_verify_payment'],
     ['POST', '#^orders/(\d+)/reject-payment$#', 'api_order_reject_payment'],

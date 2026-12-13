@@ -47,7 +47,7 @@ relationships) are in `BUSINESS_ENTITIES.md`.
 
 ## 3. Persistence verification
 
-`php tests/persistence.php` performs 109 checks. Every operation below was
+`php tests/persistence.php` performs 202 checks (later sections add transfer receiving, audit replay, the sales.order_id FK/migration, preview-server exposure and proof-photo tests). Every operation below was
 verified by a direct SQL read after the API call.
 
 | # | Area | Verified writes |
@@ -62,7 +62,7 @@ verified by a direct SQL read after the API call.
 | 8 | Other lifecycles | password reset (hash change, `must_change_password`, `session_version`, old password rejected, temp password accepted), delivery void refused when stock was consumed (`negative_stock`, nothing changed), delivery void succeeded for an unconsumed delivery with compensating movements, transfer cancel (`status`, reason, who/when, no ledger rows), payment reject (`payment_status='rejected'`), order cancel (`status='cancelled'`), customer deactivate (`customers.is_active=0` and linked `users.is_active=0`, login refused) |
 | 9 | Integrity | 0 orphan rows across all 54 FKs, no duplicate active sale per order, no order linked to a voided sale, no sale item without a sale, no negative full-cylinder ledger balance |
 
-Result: **109 passed, 0 failed** ("Every audited operation was found in the database").
+Result: **202 passed, 0 failed** ("Every audited operation was found in the database").
 
 The existing suite (`php tests/run.php`) also passes: **630 passed, 0 failed**.
 
