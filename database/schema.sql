@@ -364,6 +364,7 @@ CREATE TABLE IF NOT EXISTS orders (
   sale_id INT NULL,
   rider_id INT NULL,
   proof_of_delivery VARCHAR(255) NULL,
+  proof_image VARCHAR(255) NULL,
   delivered_at DATETIME NULL,
   created_by INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -517,6 +518,7 @@ INSERT IGNORE INTO schema_migrations (version) VALUES ('008_transfer_receiving')
 INSERT IGNORE INTO schema_migrations (version) VALUES ('009_cod_paid_on_delivery');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('010_sale_order_uniqueness');
 INSERT IGNORE INTO schema_migrations (version) VALUES ('011_sales_order_fk');
+INSERT IGNORE INTO schema_migrations (version) VALUES ('012_order_proof_image');
 
 -- One lock row per branch+size so SELECT ... FOR UPDATE always finds a row.
 INSERT IGNORE INTO stock_locks (branch_id, size_id)

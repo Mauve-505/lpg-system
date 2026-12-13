@@ -17,7 +17,7 @@
 - Drives the real HTTP API, then queries MySQL directly to prove each write landed: user create/edit/deactivate/reactivate, branch create/rename/deactivate/activate, size create + branch price + deactivate, plant delivery, adjustment, transfer request/approve/ship/receive, sale + void, customer order verify/approve/assign/deliver, password reset, customer disable, delivery void, transfer cancel, payment reject, order cancel, audit rows, and integrity invariants (0 orphans across all FKs).
 - Also covers transfer receiving (mandatory actual quantities, shortages, all validation rejections, idempotency, failed transactions), audit spool/replay when the audit insert fails, the `sales.order_id` foreign key with migration 011 apply/rollback, and preview-server path protection.
 - Uses the disposable `lpg_test` database from `tests/config.test.php` (dropped and recreated on every run).
-- Last verified result: `181 passed, 0 failed`.
+- Last verified result: `202 passed, 0 failed`.
 - Full audit write-up: `docs/database-audit/`; full-stack remediation: `docs/audit/FULL-STACK-AUDIT.md`.
 
 ## What the suite verifies (highlights)

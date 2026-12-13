@@ -210,6 +210,8 @@ Sale create body:
 | POST | `/api/orders/{id}/cancel` | Cancel an open order; optional `{reason}`. |
 | POST | `/api/orders/{id}/deliver` | Creates a sale and moves stock; requires a verified payment for GCash/Maya. |
 | POST | `/api/orders/{id}/assign` | `{rider_id}`; active staff/owner. |
+| POST | `/api/orders/{id}/proof` | Attach a proof-of-delivery photo: `{image}` as a data URL or raw base64 (JPEG/PNG/WebP, max 512 KB). Branch staff/rider/owner. |
+| GET | `/api/orders/{id}/proof` | Stream the proof photo. Branch members, or the customer who owns the order. |
 
 Delivery body:
 ```json

@@ -52,6 +52,8 @@ function order_payload(array $o): array
         'rider_id' => $o['rider_id'] === null ? null : (int) $o['rider_id'],
         'rider_name' => $o['rider_name'] ?? null,
         'proof_of_delivery' => $o['proof_of_delivery'],
+        'proof_image' => $o['proof_image'] ?? null,
+        'proof_image_url' => order_proof_valid_name($o['proof_image'] ?? null) ? '/api/orders/' . (int) $o['id'] . '/proof' : null,
         'delivered_at' => $o['delivered_at'],
         'created_at' => $o['created_at'],
         'items' => $items,
@@ -137,6 +139,121 @@ function api_order_show(array $params): void
     $u = require_order_access();
     $o = load_order_for_user($u, (int) $params[0]);
     json_response(order_payload($o));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Proof-of-delivery photo                                                   */
+/* ------------------------------------------------------------------------- */
+
+const ORDER_PROOF_MAX_BYTES = 524288; // 512 KB
+
+function order_proof_dir(): string
+{
+    return dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'proofs';
+}
+
+/** Generated proof filenames only: no caller input ever becomes a path. */
+function order_proof_valid_name($file): bool
+{
+    return is_string($file) && preg_match('/^order-\d+-[a-f0-9]{16}\.(jpg|png|webp)$/', $file) === 1;
+}
+
+/**
+ * Attach a proof photo to an order. The image is sent as a data URL or raw
+ * base64 in JSON, validated, stored under api/storage/proofs (never web-served)
+ * and linked by filename.
+ */
+function api_order_proof_upload(array $params): void
+{
+    $u = require_order_access();
+    $orderId = (int) $params[0];
+    $o = load_order_for_user($u, $orderId);
+    if ($o['status'] === 'cancelled') {
+        fail('A cancelled order cannot take a proof photo.', 409, 'order_locked');
+    }
+
+    $raw = body_value('image');
+    if (!is_string($raw) || trim($raw) === '') {
+        fail('Choose an image to upload.', 422, 'validation_error', ['field' => 'image']);
+    }
+    if (strlen($raw) > (int) ceil(ORDER_PROOF_MAX_BYTES * 4 / 3) + 256) {
+        fail('The image is too large (max 512 KB).', 422, 'validation_error', ['field' => 'image']);
+    }
+    if (preg_match('#^data:image/[a-z0-9.+-]+;base64,#i', $raw) === 1) {
+        $raw = substr($raw, (int) strpos($raw, ',') + 1);
+    }
+    $binary = base64_decode((string) preg_replace('/\s+/', '', $raw), true);
+    if ($binary === false || $binary === '') {
+        fail('The image could not be read.', 422, 'validation_error', ['field' => 'image']);
+    }
+    if (strlen($binary) > ORDER_PROOF_MAX_BYTES) {
+        fail('The image is too large (max 512 KB).', 422, 'validation_error', ['field' => 'image']);
+    }
+    $info = @getimagesizefromstring($binary);
+    if ($info === false) {
+        fail('That file is not a supported image.', 422, 'validation_error', ['field' => 'image']);
+    }
+    [$width, $height] = $info;
+    $ext = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'][$info['mime'] ?? ''] ?? null;
+    if ($ext === null) {
+        fail('Use a JPEG, PNG or WebP image.', 422, 'validation_error', ['field' => 'image']);
+    }
+    if ($width < 1 || $height < 1 || $width > 10000 || $height > 10000 || $width * $height > 40000000) {
+        fail('The image dimensions are not allowed.', 422, 'validation_error', ['field' => 'image']);
+    }
+    // Confirm the real content type, not just the declared extension.
+    $detected = (new finfo(FILEINFO_MIME_TYPE))->buffer($binary);
+    if (!in_array($detected, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+        fail('That file is not a supported image.', 422, 'validation_error', ['field' => 'image']);
+    }
+
+    $dir = order_proof_dir();
+    if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+        fail('The image could not be stored.', 500, 'storage_error');
+    }
+    $name = 'order-' . $orderId . '-' . bin2hex(random_bytes(8)) . '.' . $ext;
+    if (@file_put_contents($dir . DIRECTORY_SEPARATOR . $name, $binary, LOCK_EX) === false) {
+        fail('The image could not be stored.', 500, 'storage_error');
+    }
+
+    $old = (string) ($o['proof_image'] ?? '');
+    q('UPDATE orders SET proof_image=? WHERE id=?', [$name, $orderId]);
+    if ($old !== '' && $old !== $name && order_proof_valid_name($old) && is_file($dir . DIRECTORY_SEPARATOR . $old)) {
+        @unlink($dir . DIRECTORY_SEPARATOR . $old);
+    }
+    audit($u, 'upload_proof', 'order', $orderId, null, ['proof_image' => $name], (int) $o['branch_id']);
+    json_response(['ok' => 1, 'proof_image' => $name, 'url' => '/api/orders/' . $orderId . '/proof'], 201);
+}
+
+/** Stream the proof photo to a branch member or the customer who owns the order. */
+function api_order_proof_show(array $params): void
+{
+    $u = require_auth();
+    $orderId = (int) $params[0];
+    $o = row('SELECT id, branch_id, customer_id, proof_image FROM orders WHERE id=?', [$orderId]);
+    if (!$o) {
+        fail('Order not found.', 404, 'not_found');
+    }
+    if ($u['role'] === 'customer') {
+        if ((int) $o['customer_id'] !== (int) $u['customer_id']) {
+            fail('You do not have access to that order.', 403, 'branch_forbidden');
+        }
+    } elseif (!can_access_branch($u, (int) $o['branch_id'])) {
+        fail('You do not have access to that order.', 403, 'branch_forbidden');
+    }
+    $file = (string) ($o['proof_image'] ?? '');
+    $path = order_proof_dir() . DIRECTORY_SEPARATOR . $file;
+    if (!order_proof_valid_name($file) || !is_file($path)) {
+        fail('This order has no proof photo.', 404, 'not_found');
+    }
+    $info = @getimagesize($path);
+    header('Content-Type: ' . ($info['mime'] ?? 'application/octet-stream'));
+    header('Content-Length: ' . (string) filesize($path));
+    header('Content-Disposition: inline; filename="' . $file . '"');
+    header('Cache-Control: private, no-store, max-age=0');
+    header('X-Content-Type-Options: nosniff');
+    readfile($path);
+    exit;
 }
 
 function api_order_approve(array $params): void

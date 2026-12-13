@@ -46,7 +46,7 @@ Phase 1; `resolved` means a decision was made and implemented.
 | 28 | Customer cancellation | Pending orders only | Confirm whether approved orders can be cancelled by staff/owner and under what rules. |
 | 29 | Void policy | Owner can void sales, deliveries and adjustments with a reason | Confirm who may void, whether staff can void, and the review/approval process. Currently owner-only for many actions. |
 | 30 | Rider assignment | Optional `rider_id` pointing at an active staff/owner | Confirm rider list, assignment rules and whether riders need their own role. |
-| 31 | Proof of delivery | Text reference (`proof_of_delivery`) | Confirm whether photos/signatures are required; uploads are not implemented. |
+| 31 | Proof of delivery | Text reference (`proof_of_delivery`) plus an optional photo (`proof_image`, served through `GET /api/orders/{id}/proof`) | Confirm whether signatures are also required and how long proof photos are retained. |
 | 32 | Notifications | Not implemented | Decide in-app, email, SMS or none for order status, payment verification/rejection, approvals and deliveries. |
 | 33 | Customer password reset | Owner-assisted reset only | Decide whether customers need self-service reset and what identity proof is required. |
 | 34 | Account deletion | Customers can be deactivated by staff; no self-service deletion | Define the data-subject deletion/anonymisation process and its effect on sales, order references and audit records. |
@@ -83,7 +83,7 @@ Phase 1; `resolved` means a decision was made and implemented.
 | 52 | Monitoring | Not configured | External uptime check on `/api/health`, 5xx/DB/backup alerts. |
 | 53 | Backups | Documented only | Schedule, encrypt, test restore; decide RPO/RTO. |
 | 54 | Email/SMS delivery | Not implemented | Add a queued outbox if notifications are required; do not block requests on a provider. |
-| 55 | File uploads | Not implemented | If added, validate, randomise names, store outside web root, serve through an authorised handler. |
+| 55 | File uploads | Proof-of-delivery photos only: validated (JPEG/PNG/WebP, 512 KB, real content type), random names in `api/storage/proofs`, served through an authorised handler | Extend the same pattern if other uploads are added. |
 | 56 | Audit durability | Best-effort after commit | If strict auditability is required, write audit in the same transaction or use an outbox. |
 | 57 | Error detail | `debug=false` in local config | Keep false in production; use `api/logs/error.log`. |
 | 58 | Dependency updates | No CI | Add `npm audit`, secret scanning and a patch cadence. |

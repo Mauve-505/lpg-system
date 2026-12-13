@@ -37,6 +37,7 @@ Baseline checks (CP0):
 | A2 | Received shortages are stored but not visible in the UI | Yes - transfers table showed only the status | **Fixed** |
 | A3 | Idempotent transfer receipt wrote a duplicate audit event | Yes - the audit ran even on the no-op retry | **Fixed** |
 | A4 | Idempotent receipt returned a null shortage note | Yes | **Fixed** |
+| A5 | Delivery proof could only be text; no photo upload existed | Yes - no `$_FILES`/upload handling anywhere | **Implemented** (proof photo with authorized serving) |
 
 ## P1 - Transfer receiving
 
@@ -144,6 +145,32 @@ routed before the check, so `/api/*` behaviour is unchanged.
 **Tests:** section 13 checks `403` for `/tests/`, `/.git/`, `/database/`,
 `/docs/` while `/index.html` and `/api/health` still work.
 
+## A5 - Proof-of-delivery photo
+
+**Root cause:** the delivery proof was a text column only; there was no upload
+handling, so a rider could not attach a picture.
+
+**Implementation:**
+
+- `orders.proof_image` (migration 012, rollback included) stores a generated
+  filename.
+- `POST /api/orders/{id}/proof` accepts a data URL or raw base64, rejects
+  non-images, unsupported types (only JPEG/PNG/WebP), > 512 KB, absurd
+  dimensions, and cancelled orders. The real content type is confirmed with
+  `fileinfo`, the filename is random, and any replaced file is removed.
+- `GET /api/orders/{id}/proof` streams the image with `nosniff` and
+  `Cache-Control: private, no-store`. Access is limited to branch members or the
+  customer who owns the order.
+- Files live in `api/storage/proofs` (deny rules in `api/storage/.htaccess`,
+  ignored by git) and are never served as static files.
+- The deliver dialog has a file picker with preview; the order list links to
+  the photo.
+
+**Tests:** `tests/persistence.php` section 14 covers upload, DB linkage, file
+storage, audit event, authorized viewing by owner and owning customer, refusal
+for anonymous and other customers, invalid base64, non-image, unsupported type,
+oversize, missing image, and a tampered path.
+
 ## Build configuration (Vite)
 
 Investigated, no change made. `build.outDir: '..'` with `emptyOutDir: false` is
@@ -159,7 +186,7 @@ tree.
 |---|---|
 | `php -l` (api, database, tests) | 0 errors |
 | `php tests/run.php` | **632 passed, 0 failed** |
-| `php tests/persistence.php` | **181 passed, 0 failed** |
+| `php tests/persistence.php` | **202 passed, 0 failed** |
 | `npm test` (FRONTEND) | **14 passed, 0 failed** (3 files discovered) |
 | `npm run build` | succeeded |
 | Migration 011 apply + rollback | passed (in `tests/persistence.php`) |

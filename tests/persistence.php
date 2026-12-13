@@ -1044,6 +1044,74 @@ try {
     expect($probe->request('GET', '/docs/setup.md', null, [], false), 403, 'the preview server does not expose docs');
     expect($probe->request('GET', '/index.html', null, [], false), 200, 'the preview server still serves the SPA');
     expect($probe->request('GET', '/api/health', null, [], false), 200, 'the preview server still routes the API');
+
+    /* --------------------------------------------------------------------- */
+    section('14. Proof-of-delivery photo: upload, view, authorization and safety');
+    /* --------------------------------------------------------------------- */
+
+    db_check($pdo, 'migration 012 recorded', "SELECT COUNT(*) FROM schema_migrations WHERE version='012_order_proof_image'", [],
+        fn($n) => (int) $n === 1);
+    db_check($pdo, 'orders.proof_image column exists',
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='orders' AND COLUMN_NAME='proof_image'",
+        [], fn($n) => (int) $n === 1);
+
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+    $gif = base64_decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
+    $proofDir = $root . '/api/storage/proofs';
+
+    $r = $owner->request('POST', '/api/orders/' . $orderId . '/proof', [
+        'image' => 'data:image/png;base64,' . base64_encode($png),
+    ], $mainHeader);
+    expect($r, 201, 'owner uploads a proof photo');
+    $proofName = (string) db_scalar($pdo, 'SELECT proof_image FROM orders WHERE id=?', [$orderId]);
+    check(preg_match('/^order-' . $orderId . '-[a-f0-9]{16}\.png$/', $proofName) === 1, 'proof filename is generated and stored on the order', $proofName);
+    check(is_file($proofDir . '/' . $proofName), 'proof file was written to the private storage directory');
+
+    db_check($pdo, 'proof upload is recorded in the audit log',
+        "SELECT COUNT(*) FROM audit_log WHERE entity='order' AND entity_id=? AND action='upload_proof'", [(string) $orderId],
+        fn($n) => (int) $n === 1);
+
+    $r = $owner->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false);
+    expect($r, 200, 'owner can view the proof photo');
+    check(strlen((string) $r['body']) === strlen($png) && substr((string) $r['body'], 0, 4) === "\x89PNG", 'the served bytes are the uploaded PNG');
+
+    expect((new ApiClient($base, 'anonproof'))->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 401, 'anonymous access to a proof photo is refused');
+
+    // The owning customer may view it; another customer may not.
+    $pdo->prepare('UPDATE customers SET is_active=1 WHERE id=?')->execute([$customerId]);
+    $pdo->prepare('UPDATE users SET is_active=1 WHERE customer_id=?')->execute([$customerId]);
+    $ownCustomer = new ApiClient($base, 'owncustomer');
+    expect($ownCustomer->login($customerUser, 'Customer123!'), 200, 'the owning customer can log in again');
+    expect($ownCustomer->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 200, 'the owning customer can view the proof photo');
+
+    $otherUser = 'auditcustomer2';
+    $r = (new ApiClient($base, 'signup2'))->request('POST', '/api/register', [
+        'first_name' => 'Other', 'last_name' => 'Customer', 'username' => $otherUser,
+        'contact' => '09170000013', 'street' => '3 Audit Street', 'barangay' => 'Baliwasan',
+        'city' => 'Zamboanga City', 'password' => 'Customer456!',
+    ]);
+    expect($r, 201, 'a second customer registers');
+    $otherCustomer = new ApiClient($base, 'othercustomer');
+    expect($otherCustomer->login($otherUser, 'Customer456!'), 200, 'the second customer logs in');
+    $r = $otherCustomer->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false);
+    expect($r, 403, 'another customer cannot view the proof photo');
+    check(($r['json']['code'] ?? '') === 'branch_forbidden', 'cross-customer proof access returns branch_forbidden');
+
+    // Validation.
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => 'not-base64!!'], $mainHeader), 422, 'invalid base64 is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode('hello world')], $mainHeader), 422, 'a non-image is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode($gif)], $mainHeader), 422, 'an unsupported image type (GIF) is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', ['image' => base64_encode(str_repeat('A', 524289))], $mainHeader), 422, 'an oversized image is rejected');
+    expect($owner->request('POST', '/api/orders/' . $orderId . '/proof', [], $mainHeader), 422, 'a missing image is rejected');
+
+    // A stored path that is not a generated filename must never be served.
+    $pdo->prepare("UPDATE orders SET proof_image='../config.php' WHERE id=?")->execute([$orderId]);
+    expect($owner->request('GET', '/api/orders/' . $orderId . '/proof', null, [], false), 404, 'a tampered proof path is refused');
+    $pdo->prepare('UPDATE orders SET proof_image=? WHERE id=?')->execute([$proofName, $orderId]);
+
+    // Clean up the uploaded file.
+    @unlink($proofDir . '/' . $proofName);
+    $pdo->prepare('UPDATE orders SET proof_image=NULL WHERE id=?')->execute([$orderId]);
 } finally {
     stop_server($server);
 }

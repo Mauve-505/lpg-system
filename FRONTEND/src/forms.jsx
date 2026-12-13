@@ -1394,12 +1394,39 @@ export function PaymentDecisionForm({ order, action, onClose }) {
 export function DeliverForm({ order, onClose }) {
   const done = useDone(onClose)
   const [items, setItems] = useState(() => (order.items || []).map(it => ({ ...it, empties_received: 0 })))
+  const [proofFile, setProofFile] = useState(null)
+  const [proofPreview, setProofPreview] = useState('')
+  const [proofError, setProofError] = useState('')
+
+  function chooseProof(file) {
+    setProofError('')
+    setProofFile(null)
+    setProofPreview('')
+    if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setProofError('Use a JPEG, PNG or WebP image.')
+      return
+    }
+    if (file.size > 512 * 1024) {
+      setProofError('The image must be 512 KB or smaller.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => { setProofFile(String(reader.result)); setProofPreview(String(reader.result)) }
+    reader.onerror = () => setProofError('The image could not be read.')
+    reader.readAsDataURL(file)
+  }
 
   async function submit(f) {
-    await withBranch(order.branch_id, () => post('orders/' + order.id + '/deliver', {
-      proof_of_delivery: f.proof_of_delivery,
-      items: items.map(it => ({ size_id: it.size_id, empties_received: Number(it.empties_received) || 0 })),
-    }))
+    await withBranch(order.branch_id, async () => {
+      if (proofFile) {
+        await post('orders/' + order.id + '/proof', { image: proofFile })
+      }
+      await post('orders/' + order.id + '/deliver', {
+        proof_of_delivery: f.proof_of_delivery,
+        items: items.map(it => ({ size_id: it.size_id, empties_received: Number(it.empties_received) || 0 })),
+      })
+    })
     done('Delivered and recorded as a sale')
   }
 
@@ -1435,6 +1462,22 @@ export function DeliverForm({ order, onClose }) {
       <label className="full">Proof of delivery (optional)
         <input name="proof_of_delivery" maxLength={255} placeholder="Photo filename, signature reference, or note" />
       </label>
+      <label className="full">Proof photo (optional, JPEG/PNG/WebP up to 512 KB)
+        <input type="file" accept="image/jpeg,image/png,image/webp"
+          onChange={e => chooseProof(e.target.files?.[0])} />
+      </label>
+      {proofError && <p className="form-error full" role="alert">{proofError}</p>}
+      {proofPreview && (
+        <div className="full">
+          <img className="proof-preview" src={proofPreview} alt="Proof photo preview" />
+        </div>
+      )}
+      {order.proof_image_url && (
+        <p className="hint full">
+          This order already has a proof photo.{' '}
+          <a href={order.proof_image_url} target="_blank" rel="noreferrer">View proof photo</a>
+        </p>
+      )}
       <p className="hint full">A voided sale is possible afterwards, but stock movements are never hard-deleted.</p>
     </Modal>
   )

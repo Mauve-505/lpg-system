@@ -2,6 +2,20 @@
 
 All notable changes to this project are recorded here.
 
+## Proof-of-delivery photos
+
+### Added
+
+- Riders, staff and owners can attach a photo as delivery proof
+  (`POST /api/orders/{id}/proof`, JPEG/PNG/WebP, max 512 KB). Images are
+  validated by real content type and dimensions, stored with random names under
+  `api/storage/proofs` (never web-served), and streamed only through the
+  authorised `GET /api/orders/{id}/proof` endpoint (branch members or the
+  customer who owns the order).
+- The deliver dialog offers a file picker with a preview, and orders with a
+  photo show a "Proof photo" link.
+- Migration `012_order_proof_image` adds `orders.proof_image` (with rollback).
+
 ## Full-stack audit remediation
 
 ### Fixed

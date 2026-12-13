@@ -1,0 +1,5 @@
+# Runtime uploads are not source. Keep this directory (and its deny rules)
+# tracked while ignoring the stored images.
+*
+!.gitignore
+!.htaccess

@@ -250,6 +250,7 @@ export function Orders() {
               {Number(o.is_outside_zone) === 1 ? <small className="sub">Outside delivery zone · +{peso(o.outside_zone_fee)}</small> : null}
               {o.delivery_address ? <small className="sub">{o.delivery_address}</small> : null}
               <MapLink lat={o.delivery_latitude} lng={o.delivery_longitude} title={'Delivery location · ' + o.customer} />
+              {o.proof_image_url ? <small className="sub"><a href={o.proof_image_url} target="_blank" rel="noreferrer">Proof photo</a></small> : null}
             </td>
             <td className="r">{peso(o.total_amount)}</td>
             <td>{dateFmt(o.requested_date)}{o.time_slot ? <small className="sub">{o.time_slot}</small> : null}</td>
