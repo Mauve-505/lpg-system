@@ -12,6 +12,13 @@
 - These are logic tests for the pure helpers in `FRONTEND/src/addressLogic.js` and `FRONTEND/src/dates.js`; browser UI flows remain manually verified.
 - Last verified result: `14 passed, 0 failed`.
 
+## Database persistence audit
+- Command: `php tests/persistence.php` (from the project root).
+- Drives the real HTTP API, then queries MySQL directly to prove each write landed: user create/edit/deactivate/reactivate, branch create/rename/deactivate/activate, size create + branch price + deactivate, plant delivery, adjustment, transfer request/approve/ship/receive, sale + void, customer order verify/approve/assign/deliver, password reset, customer disable, delivery void, transfer cancel, payment reject, order cancel, audit rows, and integrity invariants (0 orphans across all FKs).
+- Uses the disposable `lpg_test` database from `tests/config.test.php` (dropped and recreated on every run).
+- Last verified result: `109 passed, 0 failed`.
+- Full audit write-up: `docs/database-audit/`.
+
 ## What the suite verifies (highlights)
 - Authentication, CSRF, registration/login, password change/session version behavior.
 - Branch scoping for owner/staff/branch admin/delivery; customer self-service restrictions.
