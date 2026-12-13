@@ -8,7 +8,7 @@
     "build": "vite build",
     "postbuild": "node scripts/prune-assets.mjs",
     "preview": "vite preview",
-    "test": "node --test \"tests/*.test.mjs\""
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "framer-motion": "^11.11.0",
