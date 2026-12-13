@@ -374,45 +374,20 @@ function api_transfer_receive(array $params): void
     $u = require_staff_or_owner();
     $id = (int) $params[0];
     $callerNote = input_str('shortage_note', 'Shortage note', 0, 200, false);
-
-    // Optional per-size actual counts. Sizes not listed are treated as fully
-    // received; a missing count on a listed size means zero received.
     $rawReceived = body_value('items');
-    $reported = [];
-    if ($rawReceived !== null) {
-        if (!is_array($rawReceived) || count($rawReceived) > 20) {
-            fail('Invalid received items.', 422, 'validation_error', ['field' => 'items']);
-        }
-        foreach ($rawReceived as $it) {
-            if (!is_array($it)) {
-                fail('Invalid received item.', 422, 'validation_error', ['field' => 'items']);
-            }
-            $sid = isset($it['size_id']) && is_numeric($it['size_id']) ? (int) $it['size_id'] : 0;
-            $full = isset($it['received_full']) && is_numeric($it['received_full']) ? (float) $it['received_full']
-                : (isset($it['full']) && is_numeric($it['full']) ? (float) $it['full'] : 0.0);
-            $empty = isset($it['received_empty']) && is_numeric($it['received_empty']) ? (float) $it['received_empty']
-                : (isset($it['empties']) && is_numeric($it['empties']) ? (float) $it['empties'] : 0.0);
-            if ($sid < 1) {
-                fail('Unknown cylinder size.', 422, 'validation_error', ['field' => 'items']);
-            }
-            if (floor($full) !== $full || $full < 0 || $full > 100000 || floor($empty) !== $empty || $empty < 0 || $empty > 100000) {
-                fail('Quantities must be whole numbers between 0 and 100000.', 422, 'validation_error', ['field' => 'items']);
-            }
-            if (isset($reported[$sid])) {
-                fail('Each size may only appear once per transfer.', 422, 'validation_error', ['field' => 'items']);
-            }
-            $reported[$sid] = ['full' => (int) $full, 'empty' => (int) $empty];
-        }
+    if ($rawReceived !== null && !is_array($rawReceived)) {
+        fail('Received items must be a list.', 422, 'validation_error', ['field' => 'items']);
     }
 
-    $result = tx(function () use ($u, $id, $reported, $callerNote) {
+    $result = tx(function () use ($u, $id, $rawReceived, $callerNote) {
         $t = row('SELECT * FROM stock_transfers WHERE id=? FOR UPDATE', [$id]);
         if (!$t) {
             fail('Transfer not found.', 404, 'not_found');
         }
         transfer_require_destination($u, $t);
         if ($t['status'] === 'received') {
-            return ['shortages' => [], 'shortage_note' => null]; // idempotent retry
+            // Idempotent retry: the physical count was already recorded.
+            return ['shortages' => [], 'shortage_note' => $t['shortage_note'] ?? null, 'idempotent' => true];
         }
         if ($t['status'] !== 'in_transit') {
             fail('Only in-transit transfers can be received.', 409, 'transfer_locked');
@@ -422,6 +397,40 @@ function api_transfer_receive(array $params): void
              JOIN cylinder_sizes z ON z.id=i.size_id WHERE i.transfer_id=? ORDER BY i.id',
             [$id]
         );
+
+        // Actual received counts are mandatory. A missing line must never be
+        // treated as a full receipt - the old behaviour overstated stock when a
+        // shortage existed.
+        if ($rawReceived === null || $rawReceived === []) {
+            fail('Enter the actual quantities received for every cylinder size.', 422, 'validation_error', ['field' => 'items']);
+        }
+        if (count($rawReceived) > 50) {
+            fail('Too many received items.', 422, 'validation_error', ['field' => 'items']);
+        }
+        $reported = [];
+        foreach ($rawReceived as $it) {
+            if (!is_array($it)) {
+                fail('Invalid received item.', 422, 'validation_error', ['field' => 'items']);
+            }
+            $sid = isset($it['size_id']) && is_numeric($it['size_id']) ? (int) $it['size_id'] : 0;
+            if ($sid < 1) {
+                fail('Unknown cylinder size.', 422, 'validation_error', ['field' => 'items']);
+            }
+            if (!array_key_exists('received_full', $it) || !array_key_exists('received_empty', $it)
+                || !is_numeric($it['received_full']) || !is_numeric($it['received_empty'])) {
+                fail('Enter received full and empty quantities for every size.', 422, 'validation_error', ['field' => 'items']);
+            }
+            $full = (float) $it['received_full'];
+            $empty = (float) $it['received_empty'];
+            if (floor($full) !== $full || $full < 0 || $full > 100000 || floor($empty) !== $empty || $empty < 0 || $empty > 100000) {
+                fail('Quantities must be whole numbers between 0 and 100000.', 422, 'validation_error', ['field' => 'items']);
+            }
+            if (isset($reported[$sid])) {
+                fail('Each size may only appear once per transfer.', 422, 'validation_error', ['field' => 'items']);
+            }
+            $reported[$sid] = ['full' => (int) $full, 'empty' => (int) $empty];
+        }
+
         $shippedBySize = [];
         foreach ($items as $it) {
             $shippedBySize[(int) $it['size_id']] = true;
@@ -429,6 +438,11 @@ function api_transfer_receive(array $params): void
         foreach ($reported as $sid => $counts) {
             if (!isset($shippedBySize[$sid])) {
                 fail('Received item does not match a shipped size.', 422, 'validation_error', ['field' => 'items']);
+            }
+        }
+        foreach ($items as $it) {
+            if (!isset($reported[(int) $it['size_id']])) {
+                fail('Enter received quantities for every shipped size.', 422, 'validation_error', ['field' => 'items']);
             }
         }
 
@@ -440,8 +454,8 @@ function api_transfer_receive(array $params): void
             $sid = (int) $it['size_id'];
             $qtyFull = (int) $it['qty_full'];
             $qtyEmpty = (int) $it['qty_empty'];
-            $receivedFull = isset($reported[$sid]) ? $reported[$sid]['full'] : $qtyFull;
-            $receivedEmpty = isset($reported[$sid]) ? $reported[$sid]['empty'] : $qtyEmpty;
+            $receivedFull = $reported[$sid]['full'];
+            $receivedEmpty = $reported[$sid]['empty'];
             if ($receivedFull > $qtyFull || $receivedEmpty > $qtyEmpty) {
                 fail('Received quantities cannot exceed shipped quantities.', 422, 'validation_error', ['field' => 'items']);
             }
@@ -521,11 +535,13 @@ function api_transfer_receive(array $params): void
         return ['shortages' => $shortages, 'shortage_note' => $storedNote];
     });
 
-    $auditNew = ['status' => 'received', 'shortages' => $result['shortages']];
-    if ($result['shortage_note'] !== null) {
-        $auditNew['shortage_note'] = $result['shortage_note'];
+    if (empty($result['idempotent'])) {
+        $auditNew = ['status' => 'received', 'shortages' => $result['shortages']];
+        if ($result['shortage_note'] !== null) {
+            $auditNew['shortage_note'] = $result['shortage_note'];
+        }
+        audit($u, 'receive', 'transfer', $id, ['status' => 'in_transit'], $auditNew, null);
     }
-    audit($u, 'receive', 'transfer', $id, ['status' => 'in_transit'], $auditNew, null);
     json_response(transfer_payload(transfer_load($id)));
 }
 

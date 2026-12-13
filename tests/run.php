@@ -543,6 +543,8 @@ function check_migration_010_guard(string $root, array $config): void
             '007_hygiene',
             '008_transfer_receiving',
             '009_cod_paid_on_delivery',
+            // 011 is tested separately; keep this fixture focused on the 010 guard.
+            '011_sales_order_fk',
         ] as $version) {
             $mark->execute([$version]);
         }
@@ -1192,6 +1194,12 @@ try {
     check(($r['json']['code'] ?? '') === 'branch_forbidden', 'wrong-branch receive returns branch_forbidden');
 
     $r = $owner->request('POST', '/api/transfers/' . $transferId . '/receive');
+    expect($r, 422, 'receiving without actual quantities is rejected');
+    check(($r['json']['code'] ?? '') === 'validation_error', 'missing quantities return validation_error');
+
+    $r = $owner->request('POST', '/api/transfers/' . $transferId . '/receive', [
+        'items' => [['size_id' => $size1, 'received_full' => 2, 'received_empty' => 1]],
+    ]);
     expect($r, 200, 'owner receives the transfer');
     check(($r['json']['status'] ?? '') === 'received', 'transfer is received');
     $r = $owner->request('POST', '/api/transfers/' . $transferId . '/receive');

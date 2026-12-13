@@ -350,28 +350,69 @@ function csv_download(string $filename, array $headers, array $rows): void
     exit;
 }
 
+/**
+ * Insert one audit event. Shared by audit() and the replay tool so a spooled
+ * event is written exactly like a live one.
+ */
+function audit_insert(array $event): void
+{
+    q(
+        'INSERT INTO audit_log (user_id, branch_id, action, entity, entity_id, old_values, new_values, ip)
+         VALUES (?,?,?,?,?,?,?,?)',
+        [
+            $event['user_id'] ?? null,
+            $event['branch_id'] ?? null,
+            (string) $event['action'],
+            (string) $event['entity'],
+            $event['entity_id'] ?? null,
+            ($event['old_values'] ?? null) === null ? null : json_encode($event['old_values'], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR),
+            ($event['new_values'] ?? null) === null ? null : json_encode($event['new_values'], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR),
+            $event['ip'] ?? null,
+        ]
+    );
+}
+
+/** Durable spool for audit events that could not be written immediately. */
+function audit_spool_path(): string
+{
+    $configured = (string) config('audit.spool_path', '');
+    return $configured !== ''
+        ? $configured
+        : dirname(__DIR__) . DIRECTORY_SEPARATOR . 'logs' . DIRECTORY_SEPARATOR . 'audit-spool.jsonl';
+}
+
+function audit_spool_append(array $record): bool
+{
+    $path = audit_spool_path();
+    $dir = dirname($path);
+    if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+        return false;
+    }
+    $line = json_encode($record, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    return $line !== false && @file_put_contents($path, $line . "\n", FILE_APPEND | LOCK_EX) !== false;
+}
+
 function audit(?array $user, string $action, string $entity, $entityId, ?array $old, ?array $new, ?int $branchId = null): void
 {
+    $event = [
+        'user_id' => $user['id'] ?? null,
+        'branch_id' => $branchId,
+        'action' => $action,
+        'entity' => $entity,
+        'entity_id' => $entityId === null ? null : (string) $entityId,
+        'old_values' => $old,
+        'new_values' => $new,
+        'ip' => client_ip(),
+    ];
     try {
-        q(
-            'INSERT INTO audit_log (user_id, branch_id, action, entity, entity_id, old_values, new_values, ip)
-             VALUES (?,?,?,?,?,?,?,?)',
-            [
-                $user['id'] ?? null,
-                $branchId,
-                $action,
-                $entity,
-                $entityId === null ? null : (string) $entityId,
-                $old === null ? null : json_encode($old, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR),
-                $new === null ? null : json_encode($new, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR),
-                client_ip(),
-            ]
-        );
+        audit_insert($event);
     } catch (Throwable $e) {
         // Audit writes happen after the business transaction commits, so a
-        // failure here must not turn a successful sale into an HTTP 500. Log it
-        // for the operator; the transactional ledger remains authoritative.
-        error_log('Audit log write failed: ' . $e->getMessage());
+        // failure here must not turn a successful sale into an HTTP 500. The
+        // event is appended to a durable spool instead of being lost; run
+        // `php api/audit-replay.php` to insert spooled events later.
+        $spooled = audit_spool_append(['event' => $event, 'failed_at' => now_iso(), 'error' => $e->getMessage()]);
+        error_log('Audit log write failed (' . ($spooled ? 'spooled for replay' : 'SPOOL FAILED, event lost') . '): ' . $e->getMessage());
     }
 }
 

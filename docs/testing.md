@@ -3,11 +3,11 @@
 ## Automated suite
 - Command: `php tests/run.php`
 - Environment: disposable `lpg_test`; config verified (`tests/config.test.php` DB name contains `test`). The runner resets `lpg_test` from `database/schema.sql`.
-- Last verified result (after defense seed/doc changes): `630 passed, 0 failed` - All API tests passed.
+- Last verified result (after defense seed/doc changes): `632 passed, 0 failed` - All API tests passed.
 - Local MySQL was started for testing; no production/real business DB was used.
 
 ## Frontend unit tests
-- Command: `npm test` (from `FRONTEND/`; runs `node --test "tests/*.test.mjs"`).
+- Command: `npm test` (from `FRONTEND/`; runs `node scripts/run-tests.mjs`, which discovers `tests/*.test.mjs` and passes the files to `node --test`). The runner avoids shell-glob and Node-glob differences, so it works on Node 20+ on Windows, macOS and Linux.
 - Coverage: address pin rules (a city change replaces an automatic pin but never a confirmed user pin; a city without coordinates clears an automatic pin), saved-address adoption (the async account address is applied while untouched and never overwrites user edits), and Asia/Manila date handling for `today()` / `monthStart()`.
 - These are logic tests for the pure helpers in `FRONTEND/src/addressLogic.js` and `FRONTEND/src/dates.js`; browser UI flows remain manually verified.
 - Last verified result: `14 passed, 0 failed`.
@@ -15,9 +15,10 @@
 ## Database persistence audit
 - Command: `php tests/persistence.php` (from the project root).
 - Drives the real HTTP API, then queries MySQL directly to prove each write landed: user create/edit/deactivate/reactivate, branch create/rename/deactivate/activate, size create + branch price + deactivate, plant delivery, adjustment, transfer request/approve/ship/receive, sale + void, customer order verify/approve/assign/deliver, password reset, customer disable, delivery void, transfer cancel, payment reject, order cancel, audit rows, and integrity invariants (0 orphans across all FKs).
+- Also covers transfer receiving (mandatory actual quantities, shortages, all validation rejections, idempotency, failed transactions), audit spool/replay when the audit insert fails, the `sales.order_id` foreign key with migration 011 apply/rollback, and preview-server path protection.
 - Uses the disposable `lpg_test` database from `tests/config.test.php` (dropped and recreated on every run).
-- Last verified result: `109 passed, 0 failed`.
-- Full audit write-up: `docs/database-audit/`.
+- Last verified result: `181 passed, 0 failed`.
+- Full audit write-up: `docs/database-audit/`; full-stack remediation: `docs/audit/FULL-STACK-AUDIT.md`.
 
 ## What the suite verifies (highlights)
 - Authentication, CSRF, registration/login, password change/session version behavior.
