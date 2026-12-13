@@ -1444,6 +1444,139 @@ export function DeliverForm({ order, onClose }) {
 /* Transfers                                                                  */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Receive an in-transit transfer. Every shipped size must be counted; the
+ * receiving branch enters the actual full and empty cylinders it physically
+ * received. Shortages are shown before submitting and stored by the API.
+ */
+export function ReceiveTransferForm({ transfer, onClose }) {
+  const done = useDone(onClose)
+  const items = Array.isArray(transfer?.items) ? transfer.items : []
+  const initial = () => Object.fromEntries(items.map(it => [
+    it.size_id,
+    { full: String(it.qty_full ?? 0), empty: String(it.qty_empty ?? 0) },
+  ]))
+  const [counts, setCounts] = useState(initial)
+  const [note, setNote] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+
+  const update = (sizeId, key, value) => setCounts(c => ({
+    ...c,
+    [sizeId]: { ...c[sizeId], [key]: value },
+  }))
+
+  const parseCount = raw => {
+    if (raw === '' || !/^\d+$/.test(String(raw).trim())) return null
+    return Number(raw)
+  }
+
+  const lines = items.map(it => {
+    const c = counts[it.size_id] || { full: '', empty: '' }
+    const full = parseCount(c.full)
+    const empty = parseCount(c.empty)
+    return {
+      ...it,
+      enteredFull: full,
+      enteredEmpty: empty,
+      shortFull: full === null ? null : Math.max(0, Number(it.qty_full) - full),
+      shortEmpty: empty === null ? null : Math.max(0, Number(it.qty_empty) - empty),
+    }
+  })
+  const anyShortage = lines.some(l => (l.shortFull || 0) > 0 || (l.shortEmpty || 0) > 0)
+
+  async function submit() {
+    if (!confirmed) throw new Error('Tick the confirmation box after counting the cylinders.')
+    for (const l of lines) {
+      if (l.enteredFull === null || l.enteredEmpty === null) {
+        throw new Error(`Enter whole-number quantities for ${l.size}.`)
+      }
+      if (l.enteredFull > Number(l.qty_full) || l.enteredEmpty > Number(l.qty_empty)) {
+        throw new Error(`Received quantities for ${l.size} cannot exceed what was shipped.`)
+      }
+    }
+    await post(`transfers/${transfer.id}/receive`, {
+      items: lines.map(l => ({
+        size_id: l.size_id,
+        received_full: l.enteredFull,
+        received_empty: l.enteredEmpty,
+      })),
+      ...(note.trim() ? { shortage_note: note.trim() } : {}),
+    })
+    done(anyShortage ? 'Transfer received; shortage recorded' : 'Transfer received')
+  }
+
+  return (
+    <Modal title={'Receive ' + (transfer?.transfer_no || 'transfer')} submit="Confirm receipt" wide onClose={onClose} onSubmit={submit}>
+      <p className="hint full">
+        Count the cylinders physically received at this branch. The shipped quantities are shown for comparison.
+      </p>
+      <div className="card tbl full">
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Size</th>
+                <th className="r">Full shipped</th>
+                <th className="r">Full received</th>
+                <th className="r">Empty shipped</th>
+                <th className="r">Empty received</th>
+                <th>Discrepancy</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map(l => (
+                <tr key={l.size_id}>
+                  <td>{l.size}</td>
+                  <td className="r">{l.qty_full}</td>
+                  <td className="r">
+                    <input
+                      type="number" min="0" max={l.qty_full} step="1" inputMode="numeric"
+                      aria-label={`Full received for ${l.size}`}
+                      value={counts[l.size_id]?.full ?? ''}
+                      onChange={e => update(l.size_id, 'full', e.target.value)}
+                    />
+                  </td>
+                  <td className="r">{l.qty_empty}</td>
+                  <td className="r">
+                    <input
+                      type="number" min="0" max={l.qty_empty} step="1" inputMode="numeric"
+                      aria-label={`Empty received for ${l.size}`}
+                      value={counts[l.size_id]?.empty ?? ''}
+                      onChange={e => update(l.size_id, 'empty', e.target.value)}
+                    />
+                  </td>
+                  <td>
+                    {((l.shortFull || 0) > 0 || (l.shortEmpty || 0) > 0) ? (
+                      <span className="badge tone-warn">
+                        Short {[l.shortFull ? `${l.shortFull} full` : '', l.shortEmpty ? `${l.shortEmpty} empty` : ''].filter(Boolean).join(', ')}
+                      </span>
+                    ) : '-'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {anyShortage && (
+        <>
+          <p className="hint full" role="status">
+            A shortage will be recorded against this transfer and shown in its history.
+          </p>
+          <label className="full">Shortage note (optional)
+            <input name="shortage_note" maxLength={200} value={note}
+              onChange={e => setNote(e.target.value)} placeholder="e.g. 2 cylinders damaged in transit" />
+          </label>
+        </>
+      )}
+      <label className="full checkline">
+        <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+        I counted the cylinders and confirm these received quantities.
+      </label>
+    </Modal>
+  )
+}
+
 export function TransferForm({ onClose }) {
   const { me, branches, sizes, tr } = useApp()
   const done = useDone(onClose)
